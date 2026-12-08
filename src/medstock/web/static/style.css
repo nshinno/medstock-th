@@ -1,0 +1,46 @@
+html {
+  font-family: "Geist", "Inter", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  background-color: var(--canvas);
+  color: var(--ink);
+  caret-color: var(--accent);
+}
+
+::selection {
+  background: rgba(0, 112, 243, 0.16);
+  color: var(--ink);
+}
+
+.font-mono, code, pre, .tabular {
+  font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.t-surface {
+  transition: background-color 150ms var(--ease), border-color 150ms var(--ease), color 150ms var(--ease);
+}
+
+button:focus-visible,
+input:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Quiet thin scrollbars */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 9999px; }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
+/* Tool-call accordion */
+details.tool-row > summary { list-style: none; }
+details.tool-row > summary::-webkit-details-marker { display: none; }
+details.tool-row[open] .tool-chevron { transform: rotate(90deg); }
+.tool-chevron { transition: transform 150ms var(--ease); }

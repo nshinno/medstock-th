@@ -1,0 +1,186 @@
+"""Local web page for MedStock. Start with: fastapi dev src/medstock/web/app.py"""
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+SRC_DIR = str(Path(__file__).resolve().parents[2])
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
+
+from fastapi import FastAPI, Form, Request
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from medstock import collector
+from medstock.config import SUPPLIERS, login_file
+from medstock.parsing import parse_listing
+from medstock.suppliers import ADAPTERS
+
+WEB_DIR = Path(__file__).parent
+app = FastAPI(title="MedStock")
+app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
+templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
+
+# Latest search snapshot & session history (in-memory for Milestone 1).
+SNAPSHOT: dict = {
+    "query": None,
+    "quantity": None,
+    "rows": [],
+    "warnings": [],
+    "traces": [],
+    "duration_ms": 0,
+    "timestamp": None,
+}
+HISTORY: list[dict] = []
+
+AUTH_EXPIRED_MESSAGE = (
+    "Your login has expired. Run scripts/login_setup.py and sign in again."
+)
+
+
+def _nice(sid: str) -> str:
+    return sid.replace("_", " ").title()
+
+
+def _supplier_statuses() -> list[dict]:
+    return [{"name": name, "logged_in": login_file(name).exists()} for name in SUPPLIERS]
+
+
+async def _collect(medicine_name: str, qty: int) -> tuple[list[dict], list[dict], list[dict]]:
+    rows, warnings, traces = [], [], []
+    ids = collector.configured_suppliers()
+    if not ids:
+        msg = "No supplier logins saved yet. Run scripts/login_setup.py first."
+        warnings.append({"supplier": "All suppliers", "status": collector.NOT_SET_UP, "message": msg})
+        traces.append({
+            "tool": "collector.search", "target": f"{medicine_name} · all", "status": collector.NOT_SET_UP,
+            "summary": "0 logins configured", "raw": "No .auth/*.json session files found.",
+        })
+        return rows, warnings, traces
+
+    for r in await collector.search_all(medicine_name, ids):
+        label = _nice(r.supplier)
+        target = f"{medicine_name} · {label}"
+        if r.status == collector.OK:
+            if not r.items:
+                warnings.append({
+                    "supplier": f"{label} ({medicine_name})", "status": "NO_RESULTS",
+                    "message": "No listings matched this medicine name.",
+                })
+            rows.extend({
+                "medicine": medicine_name, "quantity": qty, "supplier": label, **parse_listing(raw),
+            } for raw in r.items)
+            traces.append({
+                "tool": "collector.search", "target": target, "status": r.status,
+                "summary": f"{len(r.items)} listing(s)",
+                "raw": "\n---\n".join(r.items) if r.items else "(empty result set)",
+            })
+        else:
+            msg = AUTH_EXPIRED_MESSAGE if r.status == collector.AUTH_EXPIRED else r.message
+            warnings.append({"supplier": f"{label} ({medicine_name})", "status": r.status, "message": msg})
+            traces.append({
+                "tool": "collector.search", "target": target, "status": r.status,
+                "summary": r.status.lower().replace("_", " "), "raw": msg,
+            })
+    return rows, warnings, traces
+
+
+def _placeholder_answer() -> str:
+    if not SNAPSHOT["query"]:
+        return "Run a medicine search first so I have a live supplier snapshot to reference."
+    in_stock = [r for r in SNAPSHOT["rows"] if r["stock"] in ("In stock", "Low stock")]
+    suppliers = len({r["supplier"] for r in SNAPSHOT["rows"]})
+    lines = [
+        "[Preview mode — local model connects in Stage 2]",
+        f"Latest snapshot: \"{SNAPSHOT['query']}\" (qty {SNAPSHOT['quantity']}).",
+        f"Listings found: {len(SNAPSHOT['rows'])} across {suppliers} supplier(s); {len(in_stock)} currently available.",
+    ]
+    if SNAPSHOT["warnings"]:
+        lines.append(f"Attention needed: {len(SNAPSHOT['warnings'])} supplier warning(s).")
+    return "\n".join(lines)
+
+
+@app.get("/", response_class=HTMLResponse)
+def index(request: Request):
+    return templates.TemplateResponse(request, "index.html", {
+        "suppliers": _supplier_statuses(),
+        "history": HISTORY,
+        "snapshot": SNAPSHOT,
+        "blocked_words": collector.BLOCKED_WORDS,
+        "adapter_count": len(ADAPTERS),
+    })
+
+
+@app.post("/api/search", response_class=HTMLResponse)
+async def search(
+    request: Request,
+    medicine_name: list[str] = Form(...),
+    quantity: list[int] = Form(...),
+):
+    """Run read-only supplier search for one or more medicines and return HTML fragments."""
+    pairs = [
+        (name.strip(), quantity[i] if i < len(quantity) and quantity[i] > 0 else 1)
+        for i, name in enumerate(medicine_name)
+        if name.strip()
+    ]
+    t0 = time.perf_counter()
+    rows, warnings, traces = [], [], []
+    for name, qty in pairs:
+        r_rows, r_warn, r_traces = await _collect(name, qty)
+        rows.extend(r_rows)
+        warnings.extend(r_warn)
+        traces.extend(r_traces)
+
+    duration_ms = int((time.perf_counter() - t0) * 1000)
+    ts = datetime.now().strftime("%H:%M:%S")
+    label = ", ".join(name for name, _ in pairs)
+    total_qty = sum(qty for _, qty in pairs)
+
+    SNAPSHOT.update(
+        query=label, quantity=total_qty, rows=rows, warnings=warnings,
+        traces=traces, duration_ms=duration_ms, timestamp=ts,
+    )
+    HISTORY.insert(0, {"query": label, "quantity": total_qty, "count": len(rows), "timestamp": ts})
+    del HISTORY[12:]
+
+    return templates.TemplateResponse(request, "partials/results.html", {
+        "multi_query": len(pairs) > 1,
+        "rows": rows,
+        "warnings": warnings,
+        "traces": traces,
+        "duration_ms": duration_ms,
+        "timestamp": ts,
+        "history": HISTORY,
+        "snapshot": SNAPSHOT,
+    })
+
+
+@app.delete("/api/history", response_class=HTMLResponse)
+def clear_history(request: Request):
+    HISTORY.clear()
+    return templates.TemplateResponse(request, "partials/history.html", {"history": HISTORY})
+
+
+@app.delete("/api/history/{index}", response_class=HTMLResponse)
+def delete_history_item(request: Request, index: int):
+    if 0 <= index < len(HISTORY):
+        HISTORY.pop(index)
+    return templates.TemplateResponse(request, "partials/history.html", {"history": HISTORY})
+
+
+@app.post("/api/chat", response_class=HTMLResponse)
+def chat(request: Request, message: str = Form(...)):
+    """Placeholder. TODO(Stage 2): send message + SNAPSHOT to the local model."""
+    t0 = time.perf_counter()
+    answer = _placeholder_answer()
+    duration_ms = max(1, int((time.perf_counter() - t0) * 1000))
+    return templates.TemplateResponse(request, "partials/chat.html", {
+        "question": message.strip(),
+        "answer": answer,
+        "snapshot_query": SNAPSHOT["query"],
+        "snapshot_count": len(SNAPSHOT["rows"]),
+        "duration_ms": duration_ms,
+        "timestamp": datetime.now().strftime("%H:%M:%S"),
+    })

@@ -1,0 +1,29 @@
+{% if history %}
+  {% for h in history %}
+  <div class="group flex items-start gap-1 rounded-[6px] hover:bg-subtle t-surface">
+    <button type="button"
+            data-query="{{ h.query }}"
+            data-qty="{{ h.quantity }}"
+            @click="fillSearch($el.dataset.query, $el.dataset.qty)"
+            class="flex-1 min-w-0 text-left px-2 py-1.5 cursor-pointer">
+      <div class="text-[13px] text-ink truncate">{{ h.query }}</div>
+      <div class="font-mono text-[11px] text-muted flex justify-between gap-2">
+        <span class="truncate">qty {{ h.quantity }} · {{ h.count }} items</span>
+        <span class="shrink-0">{{ h.timestamp }}</span>
+      </div>
+    </button>
+    <button type="button"
+            hx-delete="/api/history/{{ loop.index0 }}"
+            hx-target="#history-rail"
+            hx-swap="innerHTML"
+            aria-label="Delete history item"
+            class="mt-1.5 mr-1 h-5 w-5 shrink-0 rounded-[4px] text-faint hover:text-danger hover:bg-surface opacity-0 group-hover:opacity-100 focus:opacity-100 flex items-center justify-center t-surface cursor-pointer">
+      <svg class="w-3 h-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+        <path d="M3 3l6 6M9 3l-6 6"/>
+      </svg>
+    </button>
+  </div>
+  {% endfor %}
+{% else %}
+  <p class="px-2 py-1.5 text-[12px] text-faint">Searches in this session appear here.</p>
+{% endif %}

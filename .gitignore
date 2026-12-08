@@ -1,0 +1,48 @@
+# Saved supplier logins (private — never commit)
+.auth/
+*.storage_state.json
+*state.json
+
+# Secrets & credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+credentials*.json
+
+# Private pharmacy / business data
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.csv
+*.xlsx
+
+# Playwright artifacts & recordings
+test-results/
+playwright-report/
+traces/
+videos/
+screenshots/
+recordings/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.conda/
+.pytest_cache/
+*.egg-info/
+
+# Node / frontend
+node_modules/
+npm-debug.log*
+
+# Logs & OS / editor files
+*.log
+.DS_Store
+.idea/
+.vscode/

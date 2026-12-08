@@ -1,0 +1,97 @@
+"""Read-only supplier collector (deterministic Playwright, no AI control)."""
+import asyncio
+from dataclasses import dataclass, field
+
+from playwright.async_api import Browser, Route, async_playwright
+
+from medstock.config import AUTH_DIR
+from medstock.suppliers import ADAPTERS
+
+BLOCKED_WORDS = ("/cart", "/order", "/checkout", "/buy")
+LOGIN_HINTS = ("/login", "/signin", "/sign-in", "/sign_in", "/sso", "/auth")
+
+# status values
+OK = "OK"
+AUTH_EXPIRED = "AUTH_EXPIRED"
+NOT_SET_UP = "NOT_SET_UP"
+ERROR = "ERROR"
+
+LOGIN_EXPIRED_MESSAGE = "Login expired. Please log in again."
+
+
+@dataclass
+class SupplierResult:
+    supplier: str
+    status: str
+    items: list[str] = field(default_factory=list)  # raw card text
+    message: str = ""
+
+
+def configured_suppliers() -> list[str]:
+    """Supplier ids that have a saved login file."""
+    return sorted(p.stem for p in AUTH_DIR.glob("*.json")) if AUTH_DIR.exists() else []
+
+
+async def _safety_blocker(route: Route) -> None:
+    """Abort anything that could change data: non-GET or cart/order/checkout/buy URLs."""
+    req = route.request
+    url = req.url.lower().split("?")[0]
+    if req.method != "GET" or any(w in url for w in BLOCKED_WORDS):
+        await route.abort()
+    else:
+        await route.continue_()
+
+
+async def _looks_like_login(page) -> bool:
+    url = page.url.lower()
+    if any(h in url for h in LOGIN_HINTS):
+        return True
+    try:
+        return await page.locator("input[type=password]:visible").count() > 0
+    except Exception:
+        return False
+
+
+async def _run_one(browser: Browser, supplier_id: str, medicine_name: str) -> SupplierResult:
+    state = AUTH_DIR / f"{supplier_id}.json"
+    adapter = ADAPTERS.get(supplier_id)
+    if adapter is None:
+        return SupplierResult(supplier_id, ERROR, message="No search recipe for this supplier yet.")
+    if not state.exists():
+        return SupplierResult(supplier_id, NOT_SET_UP,
+                              message="Not logged in yet. Run scripts/login_setup.py.")
+    context = await browser.new_context(storage_state=str(state))
+    page = None
+    try:
+        await context.route("**/*", _safety_blocker)  # applies to every tab/popup
+        page = await context.new_page()
+        page.set_default_timeout(15_000)
+        await page.goto(adapter.START_URL)
+        if await _looks_like_login(page):
+            return SupplierResult(supplier_id, AUTH_EXPIRED, message=LOGIN_EXPIRED_MESSAGE)
+        return SupplierResult(supplier_id, OK, items=await adapter.search(page, medicine_name))
+    except Exception as e:
+        # A failed search on a login page means the session expired, not a broken supplier.
+        if page is not None and await _looks_like_login(page):
+            return SupplierResult(supplier_id, AUTH_EXPIRED, message=LOGIN_EXPIRED_MESSAGE)
+        return SupplierResult(supplier_id, ERROR,
+                              message=f"Could not read this supplier's results ({type(e).__name__}).")
+    finally:
+        await context.close()
+
+
+async def search_all(medicine_name: str, supplier_ids: list[str] | None = None) -> list[SupplierResult]:
+    """Search every supplier at the same time. Never raises for a single supplier failure."""
+    ids = supplier_ids or list(ADAPTERS)
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        try:
+            return list(await asyncio.gather(*[_run_one(browser, s, medicine_name) for s in ids]))
+        finally:
+            await browser.close()
+
+
+if __name__ == "__main__":
+    import sys
+    for r in asyncio.run(search_all(" ".join(sys.argv[1:]) or "paracetamol")):
+        print(r)
