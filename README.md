@@ -76,8 +76,8 @@ fastapi dev src/medstock/web/app.py
 
 Open **http://127.0.0.1:8000** in your browser.
 
-- **Search & Compare:** Search by medicine name and quantity, inspect per-supplier execution traces, and compare stock, price/promo, and delivery ETA.
-- **Assistant Q&A:** Chat interface grounded in the latest search snapshot (local LLM connects in Stage 2).
+- **Search & Compare:** Search one or more medicines with quantities, inspect per-supplier execution traces, and compare stock, price/promo, and delivery ETA.
+- **Assistant Q&A (Local Ollama):** Chat grounded in the latest supplier snapshot. Make sure Ollama is running (`ollama serve`) and at least one model is pulled (e.g. `ollama pull llama3.2`). You can override defaults with `OLLAMA_URL` and `OLLAMA_MODEL`.
 - **Theme Switch:** Toggle between Light and Dark mode in the top-right header.
 
 ---

@@ -1,10 +1,14 @@
-"""Shared settings: folders and the supplier list."""
+"""Shared settings: folders, supplier list, and local LLM config."""
+import os
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 AUTH_DIR = ROOT / ".auth"             # saved logins (private)
 RECORDINGS_DIR = ROOT / "recordings"  # codegen recordings
+
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:1.5b")
 
 # ---- EDIT THIS LIST: "Supplier name": "login page address" ----
 SUPPLIERS: dict[str, str] = {

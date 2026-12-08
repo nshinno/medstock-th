@@ -96,6 +96,10 @@
         rightOpen: true,
         pendingApproval: false,
         items: [{ name: '', qty: 1 }],
+        selectedModel: (function () {
+          const s = localStorage.getItem('ollama_model');
+          return (s && (window.__OLLAMA_MODELS__ || []).includes(s)) ? s : '{{ default_model }}';
+        })(),
         dark: document.documentElement.classList.contains('dark'),
         toggleTheme() {
           this.dark = !this.dark;
@@ -304,7 +308,7 @@
           <div class="flex items-center justify-between gap-3">
             <div>
               <h1 class="text-[20px] font-semibold tracking-[-0.02em] text-ink">Pharmacy &amp; Business Q&amp;A</h1>
-              <p class="text-[13px] text-body mt-1">Grounded in the latest supplier snapshot. Local model connects in Stage 2.</p>
+              <p class="text-[13px] text-body mt-1">Local Ollama assistant grounded in the latest supplier snapshot.</p>
             </div>
             <button type="button" @click="pendingApproval = true"
                     class="h-7 px-2.5 rounded-[6px] border border-line bg-surface text-[12px] font-medium text-body hover:text-ink hover:border-line-strong t-surface cursor-pointer shrink-0">
@@ -345,15 +349,37 @@
       </div>
 
       <div class="border-t border-line bg-surface px-6 py-3 t-surface">
-        <form hx-post="/api/chat" hx-target="#chat-log" hx-swap="beforeend" hx-on::after-request="this.reset()"
-              class="max-w-[760px] mx-auto flex items-center gap-2">
-          <input name="message" required autocomplete="off"
-                 placeholder="Ask about the latest supplier snapshot…"
-                 class="flex-1 h-9 rounded-[6px] border border-line bg-canvas px-3 text-[14px] text-ink placeholder:text-faint focus:border-accent t-surface">
-          <button type="submit"
-                  class="h-9 px-4 rounded-[6px] bg-ink text-on-primary text-[13px] font-medium hover:opacity-90 t-surface cursor-pointer">
-            Ask
-          </button>
+        <form hx-post="/api/chat" hx-target="#chat-log" hx-swap="beforeend" hx-indicator="#chat-loading"
+              hx-on::after-request="this.querySelector('input[name=message]').value = ''"
+              class="max-w-[760px] mx-auto space-y-2">
+          <div class="flex items-center gap-2">
+            <div id="model-picker" class="flex items-center">
+              {% include "partials/model_select.html" %}
+            </div>
+            <button type="button"
+                    hx-get="/api/models"
+                    hx-target="#model-picker"
+                    hx-swap="innerHTML"
+                    title="Refresh installed Ollama models"
+                    aria-label="Refresh Ollama models"
+                    class="h-9 w-9 shrink-0 rounded-[6px] border border-line bg-canvas text-muted hover:text-ink hover:border-line-strong flex items-center justify-center t-surface cursor-pointer">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/>
+                <path d="M13.5 2.5v3h-3"/>
+              </svg>
+            </button>
+            <input name="message" required autocomplete="off"
+                   placeholder="Ask about stock, pricing, or supplier comparison…"
+                   class="flex-1 h-9 rounded-[6px] border border-line bg-canvas px-3 text-[14px] text-ink placeholder:text-faint focus:border-accent t-surface">
+            <button type="submit"
+                    class="h-9 px-4 rounded-[6px] bg-ink text-on-primary text-[13px] font-medium hover:opacity-90 t-surface cursor-pointer">
+              Ask
+            </button>
+          </div>
+          <div id="chat-loading" class="htmx-indicator items-center gap-2 font-mono text-[12px] text-body">
+            <span class="h-2 w-2 rounded-full bg-accent animate-pulse"></span>
+            <span>ollama.chat · generating local response…</span>
+          </div>
         </form>
       </div>
     </div>
@@ -405,14 +431,24 @@
     <div class="p-4 space-y-2">
       <span class="font-mono text-[11px] font-medium uppercase tracking-[0.04em] text-muted">Workspace</span>
       <div class="rounded-[6px] border border-line bg-surface p-3 space-y-1.5 text-[12px]">
+        <div class="flex justify-between">
+          <span class="text-muted">Local LLM</span>
+          <span class="inline-flex items-center gap-1.5 font-mono text-ink">
+            <span class="h-1.5 w-1.5 rounded-full {% if ollama_online %}bg-success{% else %}bg-warn{% endif %}"></span>
+            {{ 'Ollama ready' if ollama_online else 'Ollama offline' }}
+          </span>
+        </div>
+        <div class="flex justify-between"><span class="text-muted">Endpoint</span><span class="font-mono text-[11px] text-body truncate max-w-[160px]">{{ ollama_url }}</span></div>
         <div class="flex justify-between"><span class="text-muted">Adapters</span><span class="font-mono text-ink">{{ adapter_count }}</span></div>
-        <div class="flex justify-between"><span class="text-muted">Stage</span><span class="font-mono text-ink">Milestone 1</span></div>
       </div>
     </div>
   </aside>
 
 </div>
 
+<script>
+  window.__OLLAMA_MODELS__ = {{ ollama_models|tojson }};
+</script>
 <script src="/static/vendor/lenis.min.js"></script>
 <script src="/static/app.js"></script>
 </body>

@@ -1,0 +1,12 @@
+{% if ollama_models %}
+<select name="model" x-model="selectedModel" @change="localStorage.setItem('ollama_model', selectedModel)"
+        aria-label="Ollama model"
+        class="h-9 max-w-[200px] rounded-[6px] border border-line bg-canvas px-2 font-mono text-[12px] text-ink focus:border-accent t-surface cursor-pointer">
+  {% for m in ollama_models %}
+    <option value="{{ m }}" {% if m == default_model %}selected{% endif %}>{{ m }}</option>
+  {% endfor %}
+</select>
+{% else %}
+<input name="model" x-model="selectedModel" aria-label="Ollama model" title="Ollama model name"
+       class="h-9 w-36 rounded-[6px] border border-line bg-canvas px-2.5 font-mono text-[12px] text-ink focus:border-accent t-surface">
+{% endif %}

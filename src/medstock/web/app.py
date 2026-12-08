@@ -13,8 +13,8 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from medstock import collector
-from medstock.config import SUPPLIERS, login_file
+from medstock import collector, llm
+from medstock.config import OLLAMA_MODEL, OLLAMA_URL, SUPPLIERS, login_file
 from medstock.parsing import parse_listing
 from medstock.suppliers import ADAPTERS
 
@@ -29,7 +29,6 @@ SNAPSHOT: dict = {
     "quantity": None,
     "rows": [],
     "warnings": [],
-    "traces": [],
     "duration_ms": 0,
     "timestamp": None,
 }
@@ -87,29 +86,25 @@ async def _collect(medicine_name: str, qty: int) -> tuple[list[dict], list[dict]
     return rows, warnings, traces
 
 
-def _placeholder_answer() -> str:
-    if not SNAPSHOT["query"]:
-        return "Run a medicine search first so I have a live supplier snapshot to reference."
-    in_stock = [r for r in SNAPSHOT["rows"] if r["stock"] in ("In stock", "Low stock")]
-    suppliers = len({r["supplier"] for r in SNAPSHOT["rows"]})
-    lines = [
-        "[Preview mode — local model connects in Stage 2]",
-        f"Latest snapshot: \"{SNAPSHOT['query']}\" (qty {SNAPSHOT['quantity']}).",
-        f"Listings found: {len(SNAPSHOT['rows'])} across {suppliers} supplier(s); {len(in_stock)} currently available.",
-    ]
-    if SNAPSHOT["warnings"]:
-        lines.append(f"Attention needed: {len(SNAPSHOT['warnings'])} supplier warning(s).")
-    return "\n".join(lines)
+async def _model_state() -> tuple[list[str], str]:
+    models = await llm.list_models()
+    default = OLLAMA_MODEL if OLLAMA_MODEL in models else (models[0] if models else OLLAMA_MODEL)
+    return models, default
 
 
 @app.get("/", response_class=HTMLResponse)
-def index(request: Request):
+async def index(request: Request):
+    models, default_model = await _model_state()
     return templates.TemplateResponse(request, "index.html", {
         "suppliers": _supplier_statuses(),
         "history": HISTORY,
         "snapshot": SNAPSHOT,
         "blocked_words": collector.BLOCKED_WORDS,
         "adapter_count": len(ADAPTERS),
+        "ollama_models": models,
+        "default_model": default_model,
+        "ollama_online": bool(models),
+        "ollama_url": OLLAMA_URL,
     })
 
 
@@ -140,7 +135,7 @@ async def search(
 
     SNAPSHOT.update(
         query=label, quantity=total_qty, rows=rows, warnings=warnings,
-        traces=traces, duration_ms=duration_ms, timestamp=ts,
+        duration_ms=duration_ms, timestamp=ts,
     )
     HISTORY.insert(0, {"query": label, "quantity": total_qty, "count": len(rows), "timestamp": ts})
     del HISTORY[12:]
@@ -170,15 +165,26 @@ def delete_history_item(request: Request, index: int):
     return templates.TemplateResponse(request, "partials/history.html", {"history": HISTORY})
 
 
+@app.get("/api/models", response_class=HTMLResponse)
+async def refresh_models(request: Request):
+    models, default_model = await _model_state()
+    return templates.TemplateResponse(request, "partials/model_select.html", {
+        "ollama_models": models,
+        "default_model": default_model,
+    })
+
+
 @app.post("/api/chat", response_class=HTMLResponse)
-def chat(request: Request, message: str = Form(...)):
-    """Placeholder. TODO(Stage 2): send message + SNAPSHOT to the local model."""
+async def chat(request: Request, message: str = Form(...), model: str = Form("")):
+    """Send user question + live SNAPSHOT to local Ollama."""
     t0 = time.perf_counter()
-    answer = _placeholder_answer()
+    answer, model_used, ok = await llm.ask(message.strip(), SNAPSHOT, model)
     duration_ms = max(1, int((time.perf_counter() - t0) * 1000))
     return templates.TemplateResponse(request, "partials/chat.html", {
         "question": message.strip(),
         "answer": answer,
+        "model_used": model_used,
+        "llm_ok": ok,
         "snapshot_query": SNAPSHOT["query"],
         "snapshot_count": len(SNAPSHOT["rows"]),
         "duration_ms": duration_ms,
