@@ -8,9 +8,11 @@ RECORDINGS_DIR = ROOT / "recordings"  # codegen recordings
 
 # ---- EDIT THIS LIST: "Supplier name": "login page address" ----
 SUPPLIERS: dict[str, str] = {
-    "The Internet": "https://the-internet.herokuapp.com/login",
-    "Sauce Demo": "https://www.saucedemo.com/",
-    "Practice Test Automation": "https://practicetestautomation.com/practice-test-login/",
+    "Forte 2022 Korat": "https://www.forte2022korat.com/login",
+    "VM Drug": "https://www.vmdrug.co.th/?redirect=https%3A%2F%2Fwww.vmdrug.co.th%2Fportal",
+    "SP Drug": "https://spdrug.com/",
+    "Jaidee Pharma": "https://jaideepharma.com/",
+    "PKS Online": "https://pksonline.ddns.net/pages/home/home.aspx",
 }
 
 
