@@ -1,12 +1,17 @@
-"""Turn raw supplier card text into table fields."""
+"""Heuristic extraction of structured comparison fields from raw supplier card text."""
 import re
 
+# Bilingual regular expressions targeting Thai Baht (฿ / บาท) prices and delivery estimates.
 PRICE_RE = re.compile(r"(฿\s?[\d,]+(?:\.\d+)?[^\n]*|[\d,]+(?:\.\d+)?\s?บาท[^\n]*)")
 ETA_RE = re.compile(r"(?:delivery|ส่ง)[^\n:]*:?\s*([^\n]+)", re.I)
 
 
 def parse_listing(raw: str) -> dict:
-    """Rough text parser. TODO(Stage 2): replace with real product matching (TMT)."""
+    """Parse unstructured DOM card text into normalized display fields.
+
+    Note: Serves as a lightweight Milestone 1 heuristic prior to Stage 2
+    Thai Medical Terminology (TMT) entity normalization.
+    """
     low = raw.lower()
     stock = "Unknown"
     if "out of stock" in low or "หมด" in raw:

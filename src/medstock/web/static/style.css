@@ -44,3 +44,11 @@ details.tool-row > summary { list-style: none; }
 details.tool-row > summary::-webkit-details-marker { display: none; }
 details.tool-row[open] .tool-chevron { transform: rotate(90deg); }
 .tool-chevron { transition: transform 150ms var(--ease); }
+
+@keyframes thinking-pulse {
+  0%, 80%, 100% { opacity: 0.25; }
+  40% { opacity: 1; }
+}
+.thinking-dot {
+  animation: thinking-pulse 1.2s ease-in-out infinite;
+}

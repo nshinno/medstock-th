@@ -73,10 +73,7 @@
           {% for r in rows %}
           <tr class="hover:bg-subtle/40 t-surface">
             {% if multi_query %}
-            <td class="px-3.5 py-2.5 whitespace-nowrap">
-              <span class="font-medium text-ink">{{ r.medicine }}</span>
-              <span class="font-mono text-[11px] text-muted ml-1">×{{ r.quantity }}</span>
-            </td>
+            <td class="px-3.5 py-2.5 whitespace-nowrap font-medium text-ink">{{ r.medicine }}</td>
             {% endif %}
             <td class="px-3.5 py-2.5 font-medium text-ink whitespace-nowrap">{{ r.supplier }}</td>
             <td class="px-3.5 py-2.5 text-body">{{ r.raw_item }}</td>
@@ -115,7 +112,6 @@
   </div>
   <div class="rounded-[6px] border border-line bg-surface p-3 space-y-1.5 text-[12px]">
     <div class="flex justify-between"><span class="text-muted">Query</span><span class="font-medium text-ink">{{ snapshot.query }}</span></div>
-    <div class="flex justify-between"><span class="text-muted">Quantity</span><span class="font-mono text-ink">{{ snapshot.quantity }}</span></div>
     <div class="flex justify-between"><span class="text-muted">Listings</span><span class="font-mono text-ink">{{ snapshot.rows|length }}</span></div>
     <div class="flex justify-between"><span class="text-muted">Latency</span><span class="font-mono text-ink">{{ snapshot.duration_ms }} ms</span></div>
   </div>

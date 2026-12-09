@@ -63,10 +63,11 @@ Record your search flow using your saved login:
 python scripts/codegen.py
 ```
 
-1. In each opened window, search for a medicine by hand (do **not** click cart/order/buy).
-2. Close the window; the async recording is saved to `recordings/<supplier_id>.py`.
-3. Create `src/medstock/suppliers/<supplier_id>.py` exporting `START_URL` and `async def search(page, medicine_name: str) -> list[str]` returning raw listing card `inner_text()`.
-4. Register the module in `ADAPTERS` inside `src/medstock/suppliers/__init__.py`.
+1. Pick a supplier by number to open a single Playwright Codegen window.
+2. Search for a medicine by hand and open the result/detail view (do **not** click cart/order/buy).
+3. Close the window; the async recording is saved to `recordings/<supplier_id>.py`, and the menu returns so you can record the next supplier or press **Enter** to finish.
+4. Create `src/medstock/suppliers/<supplier_id>.py` exporting `START_URL` and `async def search(page, medicine_name: str) -> list[str]` returning raw listing card `inner_text()`.
+5. Register the module in `ADAPTERS` inside `src/medstock/suppliers/__init__.py`.
 
 ## 6. Start the Local Web UI
 
@@ -87,7 +88,7 @@ Open **http://127.0.0.1:8000** in your browser.
 ```text
 scripts/
   login_setup.py        Save manual supplier logins into .auth/
-  codegen.py            Launch Playwright codegen for all configured suppliers
+  codegen.py            Interactive Playwright codegen recorder (one supplier at a time)
 src/medstock/
   config.py             Paths and SUPPLIERS dictionary
   collector.py          Async Playwright runner + read-only network blocker

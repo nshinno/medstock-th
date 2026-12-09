@@ -95,7 +95,9 @@
         leftOpen: true,
         rightOpen: true,
         pendingApproval: false,
-        items: [{ name: '', qty: 1 }],
+        sendingChat: false,
+        pendingMessage: '',
+        items: [{ name: '' }],
         selectedModel: (function () {
           const s = localStorage.getItem('ollama_model');
           return (s && (window.__OLLAMA_MODELS__ || []).includes(s)) ? s : '{{ default_model }}';
@@ -107,17 +109,17 @@
           localStorage.setItem('theme', this.dark ? 'dark' : 'light');
         },
         addItem() {
-          this.items.push({ name: '', qty: 1 });
+          this.items.push({ name: '' });
         },
         removeItem(index) {
           if (this.items.length > 1) this.items.splice(index, 1);
         },
-        fillSearch(query, qty) {
+        fillSearch(query) {
           this.tab = 'search';
           const parts = query.split(',').map(s => s.trim()).filter(Boolean);
           this.items = parts.length > 1
-            ? parts.map(name => ({ name, qty: 1 }))
-            : [{ name: query, qty: Number(qty) || 1 }];
+            ? parts.map(name => ({ name }))
+            : [{ name: query }];
         },
         approveRefresh() {
           this.pendingApproval = false;
@@ -143,8 +145,9 @@
     </button>
 
     <div class="flex items-center gap-2 pr-2">
-      <svg class="w-3.5 h-3.5 text-ink" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-        <path d="M8 2L14.5 13.5H1.5L8 2Z"/>
+      <svg class="w-4 h-4 text-ink" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9.7 2.8a3.2 3.2 0 0 1 4.5 4.5l-5.9 5.9a3.2 3.2 0 0 1-4.5-4.5l5.9-5.9Z"/>
+        <path d="M6.4 6.1l4.5 4.5"/>
       </svg>
       <span class="text-[15px] font-semibold tracking-[-0.02em] text-ink">MedStock</span>
       <span class="hidden sm:inline font-mono text-[11px] text-muted border border-line rounded-[6px] px-1.5 py-0.5 bg-surface">READ-ONLY</span>
@@ -162,7 +165,7 @@
       <button type="button" @click="tab = 'chat'"
               :class="tab === 'chat' ? 'bg-surface text-ink border-line' : 'border-transparent text-body hover:text-ink'"
               class="h-7 px-2.5 rounded-[6px] border text-[13px] font-medium t-surface cursor-pointer">
-        Assistant Q&amp;A
+        Assistant
       </button>
     </nav>
   </div>
@@ -259,11 +262,6 @@
                     <input name="medicine_name" x-model="item.name" required placeholder="e.g. Paracetamol 500mg"
                            class="h-9 rounded-[6px] border border-line bg-canvas px-3 text-[14px] font-normal text-ink placeholder:text-faint focus:border-accent t-surface">
                   </label>
-                  <label class="w-24 flex flex-col gap-1.5 text-[12px] font-medium text-body">
-                    <span x-show="idx === 0">Quantity</span>
-                    <input name="quantity" x-model.number="item.qty" type="number" min="1" value="1"
-                           class="h-9 rounded-[6px] border border-line bg-canvas px-3 font-mono text-[13px] text-ink focus:border-accent t-surface">
-                  </label>
                   <button type="button" x-show="items.length > 1" @click="removeItem(idx)"
                           aria-label="Remove medicine"
                           class="h-9 w-9 shrink-0 rounded-[6px] border border-line bg-canvas text-muted hover:text-danger hover:border-line-strong flex items-center justify-center t-surface cursor-pointer">
@@ -303,11 +301,11 @@
           </div>
         </section>
 
-        <!-- TAB 2: Pharmacy & Business Q&A (Harness Stream) -->
+        <!-- TAB 2: Assistant (Harness Stream) -->
         <section x-show="tab === 'chat'" x-cloak class="space-y-4">
           <div class="flex items-center justify-between gap-3">
             <div>
-              <h1 class="text-[20px] font-semibold tracking-[-0.02em] text-ink">Pharmacy &amp; Business Q&amp;A</h1>
+              <h1 class="text-[20px] font-semibold tracking-[-0.02em] text-ink">Assistant</h1>
               <p class="text-[13px] text-body mt-1">Local Ollama assistant grounded in the latest supplier snapshot.</p>
             </div>
             <button type="button" @click="pendingApproval = true"
@@ -319,6 +317,25 @@
           <div id="chat-log" class="space-y-4">
             <div class="rounded-[12px] border border-line bg-surface p-4 text-[14px] text-body t-surface">
               Ready. Run a medicine search first, then ask about stock availability, pricing, or supplier warnings.
+            </div>
+          </div>
+
+          <!-- Optimistic sent message + thinking indicator while waiting for Ollama -->
+          <div x-show="sendingChat" x-cloak class="space-y-2">
+            <div class="flex justify-end">
+              <div class="max-w-[85%] rounded-[12px] bg-ink text-on-primary px-3.5 py-2 text-[14px]" x-text="pendingMessage"></div>
+            </div>
+            <div class="rounded-[12px] border border-line bg-surface h-9 px-3 flex items-center justify-between gap-3 t-surface">
+              <span class="flex items-center gap-2.5 min-w-0">
+                <span class="h-2 w-2 rounded-full bg-accent animate-pulse shrink-0"></span>
+                <span class="font-mono text-[12px] font-medium text-ink shrink-0">ollama.chat</span>
+                <span class="text-[12px] text-body truncate" x-text="`${selectedModel} · thinking…`"></span>
+              </span>
+              <span class="inline-flex items-center gap-1" aria-hidden="true">
+                <span class="thinking-dot h-1.5 w-1.5 rounded-full bg-muted"></span>
+                <span class="thinking-dot h-1.5 w-1.5 rounded-full bg-muted [animation-delay:150ms]"></span>
+                <span class="thinking-dot h-1.5 w-1.5 rounded-full bg-muted [animation-delay:300ms]"></span>
+              </span>
             </div>
           </div>
         </section>
@@ -349,8 +366,21 @@
       </div>
 
       <div class="border-t border-line bg-surface px-6 py-3 t-surface">
-        <form hx-post="/api/chat" hx-target="#chat-log" hx-swap="beforeend" hx-indicator="#chat-loading"
-              hx-on::after-request="this.querySelector('input[name=message]').value = ''"
+        <form hx-post="/api/chat" hx-target="#chat-log" hx-swap="beforeend"
+              hx-on::before-request="
+                const inp = this.querySelector('input[name=message]');
+                const d = Alpine.$data(document.body);
+                d.pendingMessage = inp.value.trim();
+                d.sendingChat = true;
+                inp.value = '';
+                const s = document.getElementById('center-stream');
+                if (s) setTimeout(() => s.scrollTo({ top: s.scrollHeight, behavior: 'smooth' }), 20);
+              "
+              hx-on::after-request="
+                const d = Alpine.$data(document.body);
+                d.sendingChat = false;
+                d.pendingMessage = '';
+              "
               class="max-w-[760px] mx-auto space-y-2">
           <div class="flex items-center gap-2">
             <div id="model-picker" class="flex items-center">
@@ -369,16 +399,18 @@
               </svg>
             </button>
             <input name="message" required autocomplete="off"
-                   placeholder="Ask about stock, pricing, or supplier comparison…"
-                   class="flex-1 h-9 rounded-[6px] border border-line bg-canvas px-3 text-[14px] text-ink placeholder:text-faint focus:border-accent t-surface">
+                   :disabled="sendingChat"
+                   :placeholder="sendingChat ? 'Waiting for Ollama…' : 'Ask about stock, pricing, or supplier comparison…'"
+                   class="flex-1 h-9 rounded-[6px] border border-line bg-canvas px-3 text-[14px] text-ink placeholder:text-faint focus:border-accent disabled:opacity-60 t-surface">
             <button type="submit"
-                    class="h-9 px-4 rounded-[6px] bg-ink text-on-primary text-[13px] font-medium hover:opacity-90 t-surface cursor-pointer">
-              Ask
+                    :disabled="sendingChat"
+                    class="h-9 px-4 rounded-[6px] bg-ink text-on-primary text-[13px] font-medium hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-2 t-surface cursor-pointer">
+              <svg x-show="sendingChat" x-cloak class="w-3.5 h-3.5 animate-spin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75">
+                <circle cx="8" cy="8" r="6" class="opacity-25"/>
+                <path d="M14 8a6 6 0 0 0-6-6"/>
+              </svg>
+              <span x-text="sendingChat ? 'Sending…' : 'Ask'">Ask</span>
             </button>
-          </div>
-          <div id="chat-loading" class="htmx-indicator items-center gap-2 font-mono text-[12px] text-body">
-            <span class="h-2 w-2 rounded-full bg-accent animate-pulse"></span>
-            <span>ollama.chat · generating local response…</span>
           </div>
         </form>
       </div>
@@ -397,7 +429,6 @@
       {% if snapshot.query %}
         <div class="rounded-[6px] border border-line bg-surface p-3 space-y-1.5 text-[12px]">
           <div class="flex justify-between"><span class="text-muted">Query</span><span class="font-medium text-ink">{{ snapshot.query }}</span></div>
-          <div class="flex justify-between"><span class="text-muted">Quantity</span><span class="font-mono text-ink">{{ snapshot.quantity }}</span></div>
           <div class="flex justify-between"><span class="text-muted">Listings</span><span class="font-mono text-ink">{{ snapshot.rows|length }}</span></div>
           <div class="flex justify-between"><span class="text-muted">Latency</span><span class="font-mono text-ink">{{ snapshot.duration_ms }} ms</span></div>
         </div>

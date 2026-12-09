@@ -1,15 +1,23 @@
-"""Supplier adapters. Register each one in ADAPTERS.
+"""Registry of deterministic, read-only supplier search adapters.
 
-To add a supplier:
-  1. Record a search with:  python -m playwright codegen <supplier-site>
-  2. Create src/medstock/suppliers/<supplier_id>.py with:
-        START_URL = "..."   # page with the search box (needs login)
-        async def search(page, medicine_name: str) -> list[str]:
-            ...             # codegen steps using medicine_name; return card.inner_text() per card
-     Read-only only: never click add-to-cart / order / buy.
-  3. Register it below. The key must match the supplier id
-     (name in lowercase, spaces -> underscores; see src/medstock/config.py).
-  4. Add the name and login URL to SUPPLIERS in src/medstock/config.py.
+Adapter contract:
+  Each module registered in ``ADAPTERS`` must define:
+    - ``START_URL: str`` — authenticated search entry URL.
+    - ``async def search(page: Page, medicine_name: str) -> list[str]`` — executes
+      a read-only query and returns raw ``inner_text()`` strings for matched cards.
 """
+from medstock.suppliers import (
+    forte_2022_korat,
+    jaidee_pharma,
+    pks_online,
+    sp_drug,
+    vm_drug,
+)
 
-ADAPTERS: dict = {}
+ADAPTERS = {
+    "forte_2022_korat": forte_2022_korat,
+    "vm_drug": vm_drug,
+    "sp_drug": sp_drug,
+    "jaidee_pharma": jaidee_pharma,
+    "pks_online": pks_online,
+}

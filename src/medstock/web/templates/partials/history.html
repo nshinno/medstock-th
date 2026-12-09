@@ -3,12 +3,11 @@
   <div class="group flex items-start gap-1 rounded-[6px] hover:bg-subtle t-surface">
     <button type="button"
             data-query="{{ h.query }}"
-            data-qty="{{ h.quantity }}"
-            @click="fillSearch($el.dataset.query, $el.dataset.qty)"
+            @click="fillSearch($el.dataset.query)"
             class="flex-1 min-w-0 text-left px-2 py-1.5 cursor-pointer">
       <div class="text-[13px] text-ink truncate">{{ h.query }}</div>
       <div class="font-mono text-[11px] text-muted flex justify-between gap-2">
-        <span class="truncate">qty {{ h.quantity }} · {{ h.count }} items</span>
+        <span class="truncate">{{ h.count }} items</span>
         <span class="shrink-0">{{ h.timestamp }}</span>
       </div>
     </button>

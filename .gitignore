@@ -26,6 +26,7 @@ playwright-report/
 traces/
 videos/
 screenshots/
+recording/
 recordings/
 
 # Python

@@ -1,15 +1,15 @@
-"""Save your supplier logins once, so MedStock can look up prices for you.
+"""Interactive CLI utility for capturing manual Playwright authentication sessions.
 
-How it works:
-  1. Pick a supplier from the list.
-  2. A browser window opens. Log in yourself (password, OTP, CAPTCHA - all fine).
-  3. Come back to this window and press Enter. Your login is saved on this computer only.
+Launches a visible browser context so users can complete passwords, OTP challenges,
+or CAPTCHAs manually, then persists cookies and local storage to ``.auth/<id>.json``
+for subsequent headless read-only collection.
 
-Run:  python scripts/login_setup.py
+Usage: ``python scripts/login_setup.py``
 """
 import sys
 from pathlib import Path
 
+# Resolve local package imports without requiring an editable pip installation.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from playwright.sync_api import sync_playwright  # noqa: E402
@@ -20,7 +20,7 @@ LINE = "=" * 56
 
 
 def open_browser(p):
-    """Prefer the real Google Chrome (sites trust it more); fall back to bundled Chromium."""
+    """Launch system Google Chrome when available; fall back to bundled Chromium."""
     try:
         return p.chromium.launch(channel="chrome", headless=False)
     except Exception:
@@ -28,6 +28,7 @@ def open_browser(p):
 
 
 def save_login(name: str, url: str) -> None:
+    """Open an isolated browser context for manual login and serialize its storage state."""
     AUTH_DIR.mkdir(exist_ok=True)
     print(f"\n{LINE}\n  Logging in to: {name}\n{LINE}")
     print("  Step 1. A browser window is opening. Please wait a moment.")
@@ -53,6 +54,7 @@ def save_login(name: str, url: str) -> None:
 
 
 def print_menu(names: list[str]) -> None:
+    """Display configured suppliers alongside their persisted session status."""
     print(f"\n{LINE}\n  MedStock - Save your supplier logins\n{LINE}")
     for i, n in enumerate(names, 1):
         status = "[x] saved" if login_file(n).exists() else "[ ] not saved yet"
@@ -62,6 +64,7 @@ def print_menu(names: list[str]) -> None:
 
 
 def main() -> None:
+    """Run the interactive supplier selection loop until terminated by the user."""
     names = list(SUPPLIERS)
     if not names:
         print("No suppliers yet. Open src/medstock/config.py and add them to SUPPLIERS.")

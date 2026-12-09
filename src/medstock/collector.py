@@ -1,4 +1,9 @@
-"""Read-only supplier collector (deterministic Playwright, no AI control)."""
+"""Deterministic, read-only asynchronous supplier collector built on Playwright.
+
+Safety invariant: every browser context registers a network-level route interceptor that
+aborts all non-GET HTTP methods and any request whose URL path matches transactional
+substrings, preventing unintended state mutations (e.g., cart or order submission).
+"""
 import asyncio
 from dataclasses import dataclass, field
 
@@ -7,10 +12,12 @@ from playwright.async_api import Browser, Route, async_playwright
 from medstock.config import AUTH_DIR
 from medstock.suppliers import ADAPTERS
 
+# Path segments associated with state-mutating e-commerce actions; blocked unconditionally.
 BLOCKED_WORDS = ("/cart", "/order", "/checkout", "/buy")
+# URL heuristics used to detect session expiration via authentication redirects.
 LOGIN_HINTS = ("/login", "/signin", "/sign-in", "/sign_in", "/sso", "/auth")
 
-# status values
+# Terminal execution status codes returned per supplier.
 OK = "OK"
 AUTH_EXPIRED = "AUTH_EXPIRED"
 NOT_SET_UP = "NOT_SET_UP"
@@ -21,19 +28,23 @@ LOGIN_EXPIRED_MESSAGE = "Login expired. Please log in again."
 
 @dataclass
 class SupplierResult:
+    """Structured outcome of a single supplier query execution."""
+
     supplier: str
     status: str
-    items: list[str] = field(default_factory=list)  # raw card text
+    items: list[str] = field(default_factory=list)  # Raw inner_text() payloads per listing card.
     message: str = ""
 
 
 def configured_suppliers() -> list[str]:
-    """Supplier ids that have a saved login file."""
-    return sorted(p.stem for p in AUTH_DIR.glob("*.json")) if AUTH_DIR.exists() else []
+    """Enumerate registered supplier identifiers possessing a persisted storage-state file."""
+    if not AUTH_DIR.exists():
+        return []
+    return sorted(p.stem for p in AUTH_DIR.glob("*.json") if p.stem in ADAPTERS)
 
 
 async def _safety_blocker(route: Route) -> None:
-    """Abort anything that could change data: non-GET or cart/order/checkout/buy URLs."""
+    """Enforce read-only execution by aborting non-GET requests and transactional endpoints."""
     req = route.request
     url = req.url.lower().split("?")[0]
     if req.method != "GET" or any(w in url for w in BLOCKED_WORDS):
@@ -43,6 +54,7 @@ async def _safety_blocker(route: Route) -> None:
 
 
 async def _looks_like_login(page) -> bool:
+    """Heuristically determine whether the current document represents an authentication gate."""
     url = page.url.lower()
     if any(h in url for h in LOGIN_HINTS):
         return True
@@ -53,6 +65,7 @@ async def _looks_like_login(page) -> bool:
 
 
 async def _run_one(browser: Browser, supplier_id: str, medicine_name: str) -> SupplierResult:
+    """Execute a single supplier adapter in an isolated browser context with fault containment."""
     state = AUTH_DIR / f"{supplier_id}.json"
     adapter = ADAPTERS.get(supplier_id)
     if adapter is None:
@@ -81,7 +94,7 @@ async def _run_one(browser: Browser, supplier_id: str, medicine_name: str) -> Su
 
 
 async def search_all(medicine_name: str, supplier_ids: list[str] | None = None) -> list[SupplierResult]:
-    """Search every supplier at the same time. Never raises for a single supplier failure."""
+    """Dispatch read-only searches concurrently across target suppliers under a shared browser."""
     ids = supplier_ids or list(ADAPTERS)
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)

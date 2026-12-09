@@ -1,10 +1,11 @@
-"""Local Ollama client for the Pharmacy & Business Q&A tab."""
+"""Asynchronous client for local Ollama inference, grounded in live supplier snapshots."""
 import json
 
 import httpx
 
 from medstock.config import OLLAMA_MODEL, OLLAMA_URL
 
+# System prompt enforcing strict factual grounding against the active comparison snapshot.
 SYSTEM_PROMPT = (
     "You are a concise, practical assistant for a Thai pharmacy owner using MedStock. "
     "Answer in the same language the user writes in (Thai or English). "
@@ -15,11 +16,11 @@ SYSTEM_PROMPT = (
 
 
 def _format_snapshot(snapshot: dict) -> str:
+    """Serialize the active search snapshot into a compact JSON context block."""
     if not snapshot.get("query"):
         return "Live supplier snapshot: none yet."
     payload = {
         "query": snapshot["query"],
-        "quantity": snapshot["quantity"],
         "timestamp": snapshot["timestamp"],
         "rows": snapshot["rows"],
         "warnings": snapshot["warnings"],
@@ -28,7 +29,7 @@ def _format_snapshot(snapshot: dict) -> str:
 
 
 async def list_models() -> list[str]:
-    """Return installed Ollama model names, or [] if Ollama is unreachable."""
+    """Query the local Ollama daemon for installed model identifiers; return [] if offline."""
     try:
         async with httpx.AsyncClient(timeout=2.0) as client:
             res = await client.get(f"{OLLAMA_URL}/api/tags")
@@ -39,7 +40,10 @@ async def list_models() -> list[str]:
 
 
 async def ask(message: str, snapshot: dict, model: str | None = None) -> tuple[str, str, bool]:
-    """Send a grounded question to local Ollama. Returns (answer, model_used, ok)."""
+    """Submit a grounded chat completion request to Ollama.
+
+    Returns a tuple of (response_text, resolved_model_name, success_flag).
+    """
     chosen = (model or "").strip() or OLLAMA_MODEL
     body = {
         "model": chosen,

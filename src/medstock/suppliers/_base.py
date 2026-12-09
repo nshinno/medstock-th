@@ -1,0 +1,116 @@
+"""Shared per-row / per-card read-only extraction utilities for supplier adapters."""
+import re
+
+from playwright.async_api import Locator, Page
+
+# Common search input selectors across Thai pharmacy B2B portals.
+SEARCH_INPUTS = (
+    "input[type='search']",
+    "input[placeholder*='ค้นหา']",
+    "input[placeholder*='Search' i]",
+    "input[name*='search' i]",
+    "input[name*='keyword' i]",
+    "input[name='q']",
+)
+
+# Candidate containers enclosing search results (excluding page chrome such as header/nav/footer).
+RESULTS_CONTAINERS = (
+    "[class*='search-result']",
+    "[class*='product-list']",
+    "[class*='catalog']",
+    "main",
+    "[role='main']",
+    "#content",
+)
+
+# Individual item locators evaluated strictly inside a results container.
+ITEM_SELECTORS = (
+    "table tbody tr",
+    ".product-card",
+    ".product-item",
+    "[class*='product-card']",
+    "[class*='product-item']",
+    "[class*='item-card']",
+    "article",
+    ".card",
+)
+
+# Action-button labels stripped from per-card text so only item metadata remains.
+NOISE_LINE_RE = re.compile(
+    r"^(?:เพิ่มลงตะกร้า|หยิบใส่ตะกร้า|ใส่ตะกร้า|สั่งซื้อ|ซื้อเลย|add to cart|buy now|order|[\+\-]\s*)$",
+    re.I,
+)
+
+
+def _clean_item_text(raw: str) -> str:
+    """Normalize a single card/row inner_text() by removing blank and cart-action lines."""
+    lines = [
+        line.strip()
+        for line in raw.splitlines()
+        if line.strip() and not NOISE_LINE_RE.match(line.strip())
+    ]
+    return "\n".join(lines)
+
+
+async def extract_items(
+    page: Page,
+    item_selector: str | None = None,
+    container_selector: str | None = None,
+    limit: int = 20,
+) -> list[str]:
+    """Extract clean per-row / per-card ``inner_text()`` strings inside the results container.
+
+    Explicitly avoids whole-page ``body`` scraping so headers, loyalty banners,
+    sidebar filters, and cart controls are excluded.
+    """
+    scope: Page | Locator = page
+    containers = (container_selector,) if container_selector else RESULTS_CONTAINERS
+    for c_sel in containers:
+        loc = page.locator(c_sel).first
+        if await loc.count() > 0:
+            scope = loc
+            break
+
+    selectors = (item_selector,) if item_selector else ITEM_SELECTORS
+    for sel in selectors:
+        # Exclude elements nested inside header/nav/footer/aside chrome.
+        items = scope.locator(sel).filter(has_not=page.locator("header, nav, footer"))
+        count = await items.count()
+        if count == 0:
+            continue
+        results: list[str] = []
+        for i in range(min(count, limit)):
+            text = _clean_item_text(await items.nth(i).inner_text())
+            if text:
+                results.append(text)
+        if results:
+            return results
+    return []
+
+
+async def generic_search(
+    page: Page,
+    medicine_name: str,
+    item_selector: str | None = None,
+    container_selector: str | None = None,
+    limit: int = 20,
+) -> list[str]:
+    """Submit ``medicine_name`` in a visible search input and return per-card ``inner_text()``."""
+    await page.wait_for_load_state("domcontentloaded")
+    await page.wait_for_timeout(1200)
+
+    for sel in SEARCH_INPUTS:
+        box = page.locator(sel).first
+        if await box.count() > 0 and await box.is_visible():
+            await box.fill(medicine_name)
+            await box.press("Enter")
+            await page.wait_for_load_state("domcontentloaded")
+            await page.wait_for_timeout(1500)
+            break
+
+    return await extract_items(
+        page,
+        item_selector=item_selector,
+        container_selector=container_selector,
+        limit=limit,
+    )
