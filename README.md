@@ -75,7 +75,6 @@ Open **http://127.0.0.1:8000** in your browser.
 ```text
 docs/
   SETUP_GUIDE.md            Step-by-step non-technical installation & setup handbook
-  DESIGN-vercel.md          UI design system reference
 scripts/
   login_setup.py            Interactive CLI to save manual supplier logins (.auth/)
   codegen.py                Interactive CLI to record supplier search flows (one at a time)

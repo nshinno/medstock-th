@@ -42,8 +42,11 @@ venv/
 node_modules/
 npm-debug.log*
 
-# Logs & OS / editor files
+# Logs & OS / editor / local agent config
 *.log
 .DS_Store
 .idea/
 .vscode/
+.agents/
+.impeccable/
+DESIGN*.md
