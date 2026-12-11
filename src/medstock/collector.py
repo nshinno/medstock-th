@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from playwright.async_api import Browser, Route, async_playwright
 
 from medstock.config import AUTH_DIR
+from medstock.search_utils import build_search_tiers
 from medstock.suppliers import ADAPTERS
 
 # Path segments associated with state-mutating e-commerce actions; blocked unconditionally.
@@ -38,6 +39,8 @@ class SupplierResult:
     supplier: str
     status: str
     items: list[str] = field(default_factory=list)  # Raw inner_text() payloads per listing card.
+    matched_items: list[tuple[str, str]] = field(default_factory=list)  # (raw_text, matched_query)
+    tried_queries: list[str] = field(default_factory=list)
     message: str = ""
 
 
@@ -71,8 +74,13 @@ async def _looks_like_login(page) -> bool:
         return False
 
 
-async def _run_one(browser: Browser, supplier_id: str, medicine_name: str) -> SupplierResult:
-    """Execute a single supplier adapter in an isolated browser context with fault containment."""
+async def _run_one(
+    browser: Browser,
+    supplier_id: str,
+    medicine_name: str,
+    extended_search: bool = False,
+) -> SupplierResult:
+    """Execute a single supplier adapter with deterministic tiered fallback and fault containment."""
     state = AUTH_DIR / f"{supplier_id}.json"
     adapter = ADAPTERS.get(supplier_id)
     if adapter is None:
@@ -80,6 +88,7 @@ async def _run_one(browser: Browser, supplier_id: str, medicine_name: str) -> Su
     if not state.exists():
         return SupplierResult(supplier_id, NOT_SET_UP,
                               message="Not logged in yet. Run scripts/login_setup.py.")
+    tiers = build_search_tiers(medicine_name) or [medicine_name]
     context = await browser.new_context(storage_state=str(state))
     page = None
     try:
@@ -89,7 +98,21 @@ async def _run_one(browser: Browser, supplier_id: str, medicine_name: str) -> Su
         await page.goto(adapter.START_URL, wait_until="domcontentloaded")
         if await _looks_like_login(page):
             return SupplierResult(supplier_id, AUTH_EXPIRED, message=LOGIN_EXPIRED_MESSAGE)
-        return SupplierResult(supplier_id, OK, items=await adapter.search(page, medicine_name))
+
+        items: list[str] = []
+        matched_items: list[tuple[str, str]] = []
+        tried: list[str] = []
+        for tier_query in tiers:
+            tried.append(tier_query)
+            found = await adapter.search(page, tier_query)
+            if found:
+                items.extend(found)
+                matched_items.extend((raw, tier_query) for raw in found)
+                if not extended_search:
+                    break
+        return SupplierResult(
+            supplier_id, OK, items=items, matched_items=matched_items, tried_queries=tried,
+        )
     except Exception as e:
         # A failed search on a login page means the session expired, not a broken supplier.
         if page is not None and await _looks_like_login(page):
@@ -100,13 +123,18 @@ async def _run_one(browser: Browser, supplier_id: str, medicine_name: str) -> Su
         await context.close()
 
 
-async def search_all(medicine_name: str, supplier_ids: list[str] | None = None) -> list[SupplierResult]:
+async def search_all(
+    medicine_name: str,
+    supplier_ids: list[str] | None = None,
+    extended_search: bool = False,
+) -> list[SupplierResult]:
     """Dispatch read-only searches concurrently across target suppliers under a shared browser."""
     ids = supplier_ids or list(ADAPTERS)
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         try:
-            return list(await asyncio.gather(*[_run_one(browser, s, medicine_name) for s in ids]))
+            tasks = [_run_one(browser, s, medicine_name, extended_search=extended_search) for s in ids]
+            return list(await asyncio.gather(*tasks))
         finally:
             await browser.close()
 

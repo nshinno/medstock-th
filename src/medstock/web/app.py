@@ -18,9 +18,10 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from medstock import collector, llm
+from medstock import catalog, collector, llm
 from medstock.config import OLLAMA_MODEL, OLLAMA_URL, ROOT, SUPPLIERS, login_file
 from medstock.parsing import parse_listing
+from medstock.search_utils import classify_match, dedup_key
 from medstock.suppliers import ADAPTERS
 from medstock.web.i18n import STOCK_KEYS, TRANSLATIONS, get_t, localize_unit
 
@@ -89,8 +90,11 @@ def _supplier_statuses() -> list[dict]:
     return [{"name": name, "logged_in": login_file(name).exists()} for name in SUPPLIERS]
 
 
-async def _collect(medicine_name: str) -> tuple[list[dict], list[dict], list[dict]]:
-    """Invoke the Playwright collector for one medicine and normalize rows, warnings, and traces."""
+async def _collect(
+    medicine_name: str,
+    extended_search: bool = False,
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Invoke the Playwright collector with tiered fallback, dedup, and match classification."""
     rows, warnings, traces = [], [], []
     ids = collector.configured_suppliers()
     if not ids:
@@ -102,21 +106,36 @@ async def _collect(medicine_name: str) -> tuple[list[dict], list[dict], list[dic
         })
         return rows, warnings, traces
 
-    for r in await collector.search_all(medicine_name, ids):
+    seen_keys: set[tuple[str, str, str, str, str]] = set()
+    for r in await collector.search_all(medicine_name, ids, extended_search=extended_search):
         label = _nice(r.supplier)
         target = f"{medicine_name} · {label}"
         if r.status == collector.OK:
-            if not r.items:
+            pairs = r.matched_items or [(raw, medicine_name) for raw in r.items]
+            added = 0
+            for raw, matched_q in pairs:
+                parsed = parse_listing(raw)
+                key = dedup_key(r.supplier, parsed)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                rows.append({
+                    "medicine": medicine_name,
+                    "supplier": label,
+                    "matched_query": matched_q,
+                    "match_type": classify_match(medicine_name, parsed["raw_item"], raw),
+                    **parsed,
+                })
+                added += 1
+            if added == 0:
                 warnings.append({
                     "supplier": f"{label} ({medicine_name})", "status": "NO_RESULTS",
                     "message": "No listings matched this medicine name.",
                 })
-            rows.extend({
-                "medicine": medicine_name, "supplier": label, **parse_listing(raw),
-            } for raw in r.items)
+            tiers_note = " -> ".join(r.tried_queries) if r.tried_queries else medicine_name
             traces.append({
                 "tool": "collector.search", "target": target, "status": r.status,
-                "summary": f"{len(r.items)} listing(s)",
+                "summary": f"{added} listing(s) · {tiers_note}",
                 "raw": "\n---\n".join(r.items) if r.items else "(empty result set)",
             })
         else:
@@ -172,13 +191,17 @@ async def index(request: Request):
 
 
 @app.post("/api/search", response_class=HTMLResponse)
-async def search(request: Request, medicine_name: list[str] = Form(...)):
+async def search(
+    request: Request,
+    medicine_name: list[str] = Form(...),
+    extended_search: bool = Form(False),
+):
     """Execute read-only supplier queries for one or more medicines and return HTMX fragments."""
     names = [name.strip() for name in medicine_name if name.strip()]
     t0 = time.perf_counter()
     rows, warnings, traces, groups = [], [], [], []
     for name in names:
-        r_rows, r_warn, r_traces = await _collect(name)
+        r_rows, r_warn, r_traces = await _collect(name, extended_search=extended_search)
         rows.extend(r_rows)
         warnings.extend(r_warn)
         traces.extend(r_traces)
@@ -249,6 +272,12 @@ def load_history_item(request: Request, index: int):
             "snapshot": SNAPSHOT,
         })
     return HTMLResponse("")
+
+
+@app.get("/api/suggest")
+def suggest_medicines(q: str = ""):
+    """Return fast autocomplete and typo-corrected medicine suggestions from the local catalog."""
+    return {"suggestions": catalog.suggest(q)}
 
 
 @app.post("/api/session/new", response_class=HTMLResponse)

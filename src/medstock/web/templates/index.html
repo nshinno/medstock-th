@@ -105,7 +105,7 @@
         pendingMessage: '',
         toast: '',
         _toastTimer: null,
-        items: (window.__INITIAL_ITEMS__ && window.__INITIAL_ITEMS__.length) ? window.__INITIAL_ITEMS__ : [{ name: '' }],
+        items: (window.__INITIAL_ITEMS__ && window.__INITIAL_ITEMS__.length) ? window.__INITIAL_ITEMS__ : [{ name: '', suggestions: [], activeIdx: -1, open: false }],
         selectedModel: (function () {
           const s = localStorage.getItem('ollama_model');
           return (s && (window.__OLLAMA_MODELS__ || []).includes(s)) ? s : '{{ default_model }}';
@@ -142,7 +142,7 @@
           localStorage.setItem('theme', this.dark ? 'dark' : 'light');
         },
         addItem() {
-          this.items.push({ name: '' });
+          this.items.push({ name: '', suggestions: [], activeIdx: -1, open: false });
           this.$nextTick(() => {
             const inputs = document.querySelectorAll('#search-form input[name=medicine_name]');
             if (inputs.length) inputs[inputs.length - 1].focus();
@@ -151,9 +151,28 @@
         removeItem(index) {
           if (this.items.length > 1) this.items.splice(index, 1);
         },
+        async fetchSuggestions(item) {
+          const q = (item.name || '').trim();
+          if (!q) { item.suggestions = []; item.open = false; item.activeIdx = -1; return; }
+          try {
+            const res = await fetch(`/api/suggest?q=${encodeURIComponent(q)}`);
+            const data = await res.json();
+            item.suggestions = data.suggestions || [];
+            item.open = item.suggestions.length > 0;
+            item.activeIdx = -1;
+          } catch (e) {
+            item.suggestions = []; item.open = false;
+          }
+        },
+        pickSuggestion(item, val) {
+          item.name = val;
+          item.suggestions = [];
+          item.open = false;
+          item.activeIdx = -1;
+        },
         resetSearch() {
-          this.tab = 'search';
-          this.items = [{ name: '' }];
+          this.setTab('search');
+          this.items = [{ name: '', suggestions: [], activeIdx: -1, open: false }];
           this.notify('{{ t.toast_new_search }}');
           this.$nextTick(() => {
             const inp = document.querySelector('#search-form input[name=medicine_name]');
@@ -161,11 +180,11 @@
           });
         },
         fillSearch(query) {
-          this.tab = 'search';
+          this.setTab('search');
           const parts = query.split(',').map(s => s.trim()).filter(Boolean);
           this.items = parts.length > 1
-            ? parts.map(name => ({ name }))
-            : [{ name: query }];
+            ? parts.map(name => ({ name, suggestions: [], activeIdx: -1, open: false }))
+            : [{ name: query, suggestions: [], activeIdx: -1, open: false }];
           this.notify('{{ t.toast_loaded_history }}');
         },
         approveRefresh() {
@@ -334,22 +353,49 @@
           <form id="search-form" hx-post="/api/search" hx-target="#results"
                 hx-on::before-request="Alpine.$data(document.getElementById('app-shell')).startSearchAnim()"
                 hx-on::after-request="Alpine.$data(document.getElementById('app-shell')).stopSearchAnim(event.detail.successful)"
-                class="rounded-[12px] border border-line bg-surface overflow-hidden t-surface">
+                class="relative z-30 rounded-[12px] border border-line bg-surface t-surface">
             <!-- Hairline sweeping progress bar while searching -->
-            <div class="progress-bar-track">
+            <div class="progress-bar-track rounded-t-[12px]">
               <div x-show="searching" x-cloak class="progress-bar-fill"></div>
             </div>
 
             <div class="p-4 space-y-3">
               <div class="space-y-2.5">
                 <template x-for="(item, idx) in items" :key="idx">
-                  <div class="flex flex-wrap items-end gap-2.5 animate-enter">
-                    <label class="flex-1 min-w-[220px] flex flex-col gap-1.5 text-[12px] font-medium text-body">
-                      <span x-show="idx === 0">{{ t.medicine_name }}</span>
-                      <input name="medicine_name" x-model="item.name" required :disabled="searching"
-                             placeholder="{{ t.medicine_placeholder }}"
-                             class="h-9 rounded-[6px] border border-line bg-canvas px-3 text-[14px] font-normal text-ink placeholder:text-faint focus:border-accent disabled:opacity-60 t-surface">
-                    </label>
+                  <div :class="item.open ? 'relative z-40' : 'relative z-10'" class="flex flex-wrap items-end gap-2.5">
+                    <div class="relative flex-1 min-w-[220px]" @click.outside="item.open = false">
+                      <label class="flex flex-col gap-1.5 text-[12px] font-medium text-body">
+                        <span x-show="idx === 0">{{ t.medicine_name }}</span>
+                        <input name="medicine_name" x-model="item.name" required autocomplete="off" :disabled="searching"
+                               @input.debounce.120ms="fetchSuggestions(item)"
+                               @focus="if (item.suggestions && item.suggestions.length) item.open = true"
+                               @keydown.arrow-down.prevent="if (item.open) item.activeIdx = (item.activeIdx + 1) % item.suggestions.length"
+                               @keydown.arrow-up.prevent="if (item.open) item.activeIdx = (item.activeIdx - 1 + item.suggestions.length) % item.suggestions.length"
+                               @keydown.enter="if (item.open && item.activeIdx >= 0) { $event.preventDefault(); pickSuggestion(item, item.suggestions[item.activeIdx]); }"
+                               @keydown.escape="item.open = false"
+                               placeholder="{{ t.medicine_placeholder }}"
+                               class="h-9 rounded-[6px] border border-line bg-canvas px-3 text-[14px] font-normal text-ink placeholder:text-faint focus:border-accent disabled:opacity-60 t-surface">
+                      </label>
+                      <!-- Autocomplete / Autocorrect Dropdown -->
+                      <div x-show="item.open && item.suggestions && item.suggestions.length" x-cloak
+                           x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-150"
+                           x-transition:enter-start="opacity-0 -translate-y-1"
+                           x-transition:enter-end="opacity-100 translate-y-0"
+                           x-transition:leave="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-100"
+                           x-transition:leave-start="opacity-100 translate-y-0"
+                           x-transition:leave-end="opacity-0 -translate-y-1"
+                           class="absolute left-0 right-0 mt-1 z-40 max-h-60 overflow-y-auto rounded-[8px] border border-line bg-surface p-1 shadow-[0_6px_16px_rgba(0,0,0,0.08)]"
+                           data-lenis-prevent>
+                        <template x-for="(sug, sIdx) in item.suggestions" :key="sug">
+                          <button type="button"
+                                  @mousedown.prevent="pickSuggestion(item, sug)"
+                                  @mouseenter="item.activeIdx = sIdx"
+                                  :class="item.activeIdx === sIdx ? 'bg-subtle text-ink' : 'text-body hover:bg-subtle/60'"
+                                  class="w-full text-left px-2.5 py-1.5 rounded-[6px] text-[13px] truncate t-surface cursor-pointer"
+                                  x-text="sug"></button>
+                        </template>
+                      </div>
+                    </div>
                     <button type="button" x-show="items.length > 1" @click="removeItem(idx)" :disabled="searching"
                             aria-label="Remove medicine"
                             class="h-9 w-9 shrink-0 rounded-[6px] border border-line bg-canvas text-muted hover:text-danger hover:border-line-strong disabled:opacity-50 flex items-center justify-center t-surface cursor-pointer">
@@ -361,14 +407,21 @@
                 </template>
               </div>
 
-              <div class="flex items-center justify-between pt-2 border-t border-line">
-                <button type="button" @click="addItem()" :disabled="searching"
-                        class="h-8 px-2.5 rounded-[6px] border border-line bg-canvas text-[12px] font-medium text-body hover:text-ink hover:border-line-strong disabled:opacity-50 inline-flex items-center gap-1.5 t-surface cursor-pointer">
-                  <svg class="w-3.5 h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5">
-                    <path d="M7 2.5v9M2.5 7h9"/>
-                  </svg>
-                  {{ t.add_medicine }}
-                </button>
+              <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-line">
+                <div class="flex flex-wrap items-center gap-3">
+                  <button type="button" @click="addItem()" :disabled="searching"
+                          class="h-8 px-2.5 rounded-[6px] border border-line bg-canvas text-[12px] font-medium text-body hover:text-ink hover:border-line-strong disabled:opacity-50 inline-flex items-center gap-1.5 t-surface cursor-pointer">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5">
+                      <path d="M7 2.5v9M2.5 7h9"/>
+                    </svg>
+                    {{ t.add_medicine }}
+                  </button>
+                  <label class="inline-flex items-center gap-2 text-[12px] text-body hover:text-ink cursor-pointer select-none">
+                    <input type="checkbox" name="extended_search" value="true" :disabled="searching"
+                           class="rounded border-line accent-accent cursor-pointer">
+                    <span>{{ t.extended_search }}</span>
+                  </label>
+                </div>
                 <button type="submit" :disabled="searching"
                         class="h-9 px-4 rounded-[6px] bg-ink text-on-primary text-[13px] font-medium hover:opacity-90 disabled:opacity-60 inline-flex items-center gap-2 t-surface cursor-pointer">
                   <svg x-show="searching" x-cloak class="w-3.5 h-3.5 animate-spin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75">
@@ -641,7 +694,7 @@
 
 <script>
   window.__OLLAMA_MODELS__ = {{ ollama_models|tojson }};
-  window.__INITIAL_ITEMS__ = {{ (snapshot.query.split(', ') if snapshot.query else [])|map('trim')|select|list|tojson }}.map(name => ({ name }));
+  window.__INITIAL_ITEMS__ = {{ (snapshot.query.split(', ') if snapshot.query else [])|map('trim')|select|list|tojson }}.map(name => ({ name, suggestions: [], activeIdx: -1, open: false }));
 </script>
 <script src="/static/vendor/lenis.min.js"></script>
 <script src="/static/app.js"></script>

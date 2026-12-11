@@ -42,6 +42,12 @@ NOISE_LINE_RE = re.compile(
     re.I,
 )
 
+# Empty-result banner text that must never be mistaken for a product listing.
+EMPTY_RESULT_RE = re.compile(
+    r"(?:ไม่พบผลลัพธ์|ไม่พบสินค้า|ไม่พบข้อมูล|no\s+results|no\s+products\s+(?:were\s+)?found)",
+    re.I,
+)
+
 
 def _clean_item_text(raw: str) -> str:
     """Normalize a single card/row inner_text() by removing blank and cart-action lines."""
@@ -83,7 +89,7 @@ async def extract_items(
         for i in range(min(count, limit)):
             item = items.nth(i)
             text = _clean_item_text(await item.inner_text())
-            if not text:
+            if not text or EMPTY_RESULT_RE.search(text):
                 continue
             # Promote card heading (e.g. WooCommerce product title) to line 1 over category labels.
             title_loc = item.locator(".woocommerce-loop-product__title, h2, h3").first
