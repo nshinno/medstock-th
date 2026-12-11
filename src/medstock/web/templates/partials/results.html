@@ -1,118 +1,20 @@
-{# Search results: Tool-Call Accordions + warnings + comparison table + OOB rail/inspector updates. #}
-<div class="space-y-4">
-
-  <!-- Tool Call Accordions (collapsed 36px hairline rows) -->
-  {% if traces %}
-  <div class="space-y-1.5">
-    <div class="flex items-center justify-between px-0.5">
-      <span class="font-mono text-[11px] font-medium uppercase tracking-[0.04em] text-muted">Execution Trace</span>
-      <span class="font-mono text-[11px] text-muted">{{ duration_ms }} ms · {{ timestamp }}</span>
-    </div>
-    <div class="rounded-[12px] border border-line bg-surface divide-y divide-line overflow-hidden t-surface">
-      {% for t in traces %}
-      <details class="tool-row">
-        <summary class="h-9 px-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-subtle/60 select-none t-surface">
-          <span class="flex items-center gap-2.5 min-w-0">
-            <svg class="tool-chevron w-3 h-3 text-muted shrink-0" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
-              <path d="M4.5 2.5L8 6l-3.5 3.5"/>
-            </svg>
-            <span class="h-2 w-2 rounded-full shrink-0
-              {% if t.status == 'OK' %}bg-success
-              {% elif t.status == 'AUTH_EXPIRED' %}bg-warn
-              {% else %}bg-danger{% endif %}"></span>
-            <span class="font-mono text-[12px] font-medium text-ink shrink-0">{{ t.tool }}</span>
-            <span class="text-[12px] text-body truncate">{{ t.target }}</span>
-          </span>
-          <span class="font-mono text-[11px] text-muted shrink-0">{{ t.summary }}</span>
-        </summary>
-        <div class="border-t border-line bg-subtle p-3" data-lenis-prevent>
-          <pre class="font-mono text-[12px] leading-relaxed text-body whitespace-pre-wrap break-words max-h-48 overflow-auto">{{ t.raw }}</pre>
-        </div>
-      </details>
-      {% endfor %}
-    </div>
-  </div>
-  {% endif %}
-
-  <!-- Supplier Warnings / Auth Expired -->
-  {% if warnings %}
-  <div class="space-y-2">
-    {% for w in warnings %}
-    <div class="flex items-start gap-2.5 rounded-[12px] border border-line bg-surface px-3.5 py-2.5 text-[13px] t-surface">
-      <span class="mt-1.5 h-2 w-2 rounded-full shrink-0
-        {% if w.status == 'AUTH_EXPIRED' %}bg-warn
-        {% elif w.status == 'NO_RESULTS' %}bg-muted
-        {% else %}bg-danger{% endif %}"></span>
-      <div class="min-w-0">
-        <span class="font-medium text-ink">
-          {% if w.status == "AUTH_EXPIRED" %}Login expired · {% endif %}{{ w.supplier }}
-        </span>
-        <span class="text-body"> — {{ w.message }}</span>
-      </div>
-    </div>
-    {% endfor %}
-  </div>
-  {% endif %}
-
-  <!-- Comparison Table -->
-  {% if rows %}
-  <div class="rounded-[12px] border border-line bg-surface overflow-hidden t-surface">
-    <div class="overflow-x-auto">
-      <table class="w-full text-left border-collapse">
-        <thead>
-          <tr class="border-b border-line bg-subtle/60 font-mono text-[11px] font-medium uppercase tracking-[0.04em] text-muted">
-            {% if multi_query %}<th class="px-3.5 py-2.5">Medicine</th>{% endif %}
-            <th class="px-3.5 py-2.5">Supplier</th>
-            <th class="px-3.5 py-2.5">Item</th>
-            <th class="px-3.5 py-2.5">Stock</th>
-            <th class="px-3.5 py-2.5">Price / Promo</th>
-            <th class="px-3.5 py-2.5">Delivery</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-line text-[13px]">
-          {% for r in rows %}
-          <tr class="hover:bg-subtle/40 t-surface">
-            {% if multi_query %}
-            <td class="px-3.5 py-2.5 whitespace-nowrap font-medium text-ink">{{ r.medicine }}</td>
-            {% endif %}
-            <td class="px-3.5 py-2.5 font-medium text-ink whitespace-nowrap">{{ r.supplier }}</td>
-            <td class="px-3.5 py-2.5 text-body">{{ r.raw_item }}</td>
-            <td class="px-3.5 py-2.5 whitespace-nowrap">
-              <span class="inline-flex items-center gap-2 text-[12px] font-medium text-ink">
-                <span class="h-1.5 w-1.5 rounded-full
-                  {% if r.stock == 'In stock' %}bg-success
-                  {% elif r.stock == 'Low stock' %}bg-warn
-                  {% elif r.stock == 'Out of stock' %}bg-danger
-                  {% else %}bg-faint{% endif %}"></span>
-                {{ r.stock }}
-              </span>
-            </td>
-            <td class="px-3.5 py-2.5 font-mono text-[12px] text-ink whitespace-nowrap">{{ r.price }}</td>
-            <td class="px-3.5 py-2.5 font-mono text-[12px] text-body whitespace-nowrap">{{ r.eta }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </div>
-  {% endif %}
-
-</div>
+{% include "partials/results_body.html" %}
 
 <!-- Out-of-band update: Left Rail Session History -->
 <div id="history-rail" hx-swap-oob="true" class="space-y-1">
   {% include "partials/history.html" %}
 </div>
 
-<!-- Out-of-band update: Right Inspector Live Snapshot -->
+<!-- Out-of-band update: Right Summary Panel -->
 <div id="inspector-snapshot" hx-swap-oob="true" class="p-4 border-b border-line space-y-2.5">
   <div class="flex items-center justify-between">
-    <span class="font-mono text-[11px] font-medium uppercase tracking-[0.04em] text-muted">Live Snapshot</span>
+    <span class="text-[12px] font-medium text-muted">{{ t.live_snapshot }}</span>
     <span class="font-mono text-[11px] text-faint">{{ snapshot.timestamp }}</span>
   </div>
-  <div class="rounded-[6px] border border-line bg-surface p-3 space-y-1.5 text-[12px]">
-    <div class="flex justify-between"><span class="text-muted">Query</span><span class="font-medium text-ink">{{ snapshot.query }}</span></div>
-    <div class="flex justify-between"><span class="text-muted">Listings</span><span class="font-mono text-ink">{{ snapshot.rows|length }}</span></div>
-    <div class="flex justify-between"><span class="text-muted">Latency</span><span class="font-mono text-ink">{{ snapshot.duration_ms }} ms</span></div>
+  <div class="rounded-[8px] border border-line bg-surface p-3 space-y-2 text-[12px]">
+    <div class="flex justify-between gap-2"><span class="text-muted">{{ t.query }}</span><span class="font-medium text-ink text-right truncate">{{ snapshot.query }}</span></div>
+    <div class="flex justify-between"><span class="text-muted">{{ t.listings }}</span><span class="font-mono text-ink">{{ snapshot.rows|length }}</span></div>
+    <div class="flex justify-between"><span class="text-muted">{{ t.in_stock_count }}</span><span class="font-mono text-success">{{ snapshot.rows|selectattr('stock', 'equalto', 'In stock')|list|length }}</span></div>
+    <div class="flex justify-between"><span class="text-muted">{{ t.time_taken }}</span><span class="font-mono text-ink">{{ '%.1f'|format((snapshot.duration_ms or 0) / 1000) }} {{ t.sec_unit }}</span></div>
   </div>
 </div>

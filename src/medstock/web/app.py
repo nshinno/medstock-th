@@ -2,6 +2,7 @@
 
 Start locally via: ``fastapi dev src/medstock/web/app.py``.
 """
+import json
 import sys
 import time
 from datetime import datetime
@@ -13,29 +14,65 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from medstock import collector, llm
-from medstock.config import OLLAMA_MODEL, OLLAMA_URL, SUPPLIERS, login_file
+from medstock.config import OLLAMA_MODEL, OLLAMA_URL, ROOT, SUPPLIERS, login_file
 from medstock.parsing import parse_listing
 from medstock.suppliers import ADAPTERS
+from medstock.web.i18n import STOCK_KEYS, TRANSLATIONS, get_t, localize_unit
 
 WEB_DIR = Path(__file__).parent
 app = FastAPI(title="MedStock")
 app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
 
-# Ephemeral in-memory state holding the most recent comparison snapshot and session history.
+# Ephemeral in-memory snapshot; session history is persisted to data/history.json (gitignored).
+HISTORY_FILE = ROOT / "data" / "history.json"
 SNAPSHOT: dict = {
     "query": None,
     "rows": [],
+    "groups": [],
     "warnings": [],
+    "traces": [],
     "duration_ms": 0,
     "timestamp": None,
 }
-HISTORY: list[dict] = []
+
+
+def _localize_groups(groups: list[dict], lang: str, t: dict[str, str]) -> list[dict]:
+    """Attach language-specific unit and stock labels to a copy of grouped rows."""
+    localized = []
+    for g in groups:
+        localized.append({
+            "medicine": g["medicine"],
+            "rows": [
+                {
+                    **r,
+                    "unit_display": localize_unit(r.get("unit", "-"), lang),
+                    "stock_label": t[STOCK_KEYS.get(r.get("stock", "Unknown"), "stock_unknown")],
+                }
+                for r in g.get("rows", [])
+            ],
+        })
+    return localized
+
+
+def _load_history() -> list[dict]:
+    try:
+        return json.loads(HISTORY_FILE.read_text(encoding="utf-8")) if HISTORY_FILE.exists() else []
+    except Exception:
+        return []
+
+
+def _save_history() -> None:
+    HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    HISTORY_FILE.write_text(json.dumps(HISTORY, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+HISTORY: list[dict] = _load_history()
 
 AUTH_EXPIRED_MESSAGE = (
     "Your login has expired. Run scripts/login_setup.py and sign in again."
@@ -99,14 +136,32 @@ async def _model_state() -> tuple[list[str], str]:
     return models, default
 
 
+@app.get("/lang/{lang}")
+def set_language(lang: str):
+    """Persist the user's preferred UI language ('en' or 'th') in a cookie and reload."""
+    chosen = lang if lang in TRANSLATIONS else "en"
+    res = RedirectResponse("/", status_code=303)
+    res.set_cookie("lang", chosen, max_age=60 * 60 * 24 * 365, samesite="lax")
+    return res
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
-    """Render the primary 3-pane workspace shell."""
+    """Render the primary 3-pane workspace shell, preserving any active search table."""
+    lang, t = get_t(request)
     models, default_model = await _model_state()
+    groups = _localize_groups(SNAPSHOT["groups"], lang, t) if SNAPSHOT["groups"] else []
     return templates.TemplateResponse(request, "index.html", {
+        "lang": lang,
+        "t": t,
         "suppliers": _supplier_statuses(),
         "history": HISTORY,
         "snapshot": SNAPSHOT,
+        "groups": groups,
+        "warnings": SNAPSHOT["warnings"],
+        "traces": SNAPSHOT["traces"],
+        "duration_ms": SNAPSHOT["duration_ms"],
+        "timestamp": SNAPSHOT["timestamp"],
         "blocked_words": collector.BLOCKED_WORDS,
         "adapter_count": len(ADAPTERS),
         "ollama_models": models,
@@ -121,26 +176,39 @@ async def search(request: Request, medicine_name: list[str] = Form(...)):
     """Execute read-only supplier queries for one or more medicines and return HTMX fragments."""
     names = [name.strip() for name in medicine_name if name.strip()]
     t0 = time.perf_counter()
-    rows, warnings, traces = [], [], []
+    rows, warnings, traces, groups = [], [], [], []
     for name in names:
         r_rows, r_warn, r_traces = await _collect(name)
         rows.extend(r_rows)
         warnings.extend(r_warn)
         traces.extend(r_traces)
+        groups.append({"medicine": name, "rows": r_rows})
 
     duration_ms = int((time.perf_counter() - t0) * 1000)
     ts = datetime.now().strftime("%H:%M:%S")
     label = ", ".join(names)
 
     SNAPSHOT.update(
-        query=label, rows=rows, warnings=warnings,
-        duration_ms=duration_ms, timestamp=ts,
+        query=label, rows=rows, groups=groups, warnings=warnings,
+        traces=traces, duration_ms=duration_ms, timestamp=ts,
     )
-    HISTORY.insert(0, {"query": label, "count": len(rows), "timestamp": ts})
+    HISTORY.insert(0, {
+        "query": label,
+        "count": len(rows),
+        "timestamp": ts,
+        "duration_ms": duration_ms,
+        "groups": groups,
+        "warnings": warnings,
+        "traces": traces,
+    })
     del HISTORY[12:]
+    _save_history()
 
+    lang, t = get_t(request)
     return templates.TemplateResponse(request, "partials/results.html", {
-        "multi_query": len(names) > 1,
+        "lang": lang,
+        "t": t,
+        "groups": _localize_groups(groups, lang, t),
         "rows": rows,
         "warnings": warnings,
         "traces": traces,
@@ -151,19 +219,66 @@ async def search(request: Request, medicine_name: list[str] = Form(...)):
     })
 
 
+@app.get("/api/history/{index}", response_class=HTMLResponse)
+def load_history_item(request: Request, index: int):
+    """Restore a saved session history entry directly into the comparison table."""
+    lang, t = get_t(request)
+    if 0 <= index < len(HISTORY):
+        entry = HISTORY[index]
+        groups = entry.get("groups", [])
+        rows = [r for g in groups for r in g.get("rows", [])]
+        SNAPSHOT.update(
+            query=entry["query"],
+            rows=rows,
+            groups=groups,
+            warnings=entry.get("warnings", []),
+            traces=entry.get("traces", []),
+            duration_ms=entry.get("duration_ms", 0),
+            timestamp=entry.get("timestamp"),
+        )
+        return templates.TemplateResponse(request, "partials/results.html", {
+            "lang": lang,
+            "t": t,
+            "groups": _localize_groups(groups, lang, t),
+            "rows": rows,
+            "warnings": SNAPSHOT["warnings"],
+            "traces": SNAPSHOT["traces"],
+            "duration_ms": SNAPSHOT["duration_ms"],
+            "timestamp": SNAPSHOT["timestamp"],
+            "history": HISTORY,
+            "snapshot": SNAPSHOT,
+        })
+    return HTMLResponse("")
+
+
+@app.post("/api/session/new", response_class=HTMLResponse)
+def new_session(request: Request):
+    """Reset the active search snapshot for a fresh session while keeping saved history."""
+    _, t = get_t(request)
+    SNAPSHOT.update(
+        query=None, rows=[], groups=[], warnings=[], traces=[],
+        duration_ms=0, timestamp=None,
+    )
+    return templates.TemplateResponse(request, "partials/empty_results.html", {"t": t})
+
+
 @app.delete("/api/history", response_class=HTMLResponse)
 def clear_history(request: Request):
-    """Clear all entries from the in-memory session history."""
+    """Clear all entries from session history."""
+    _, t = get_t(request)
     HISTORY.clear()
-    return templates.TemplateResponse(request, "partials/history.html", {"history": HISTORY})
+    _save_history()
+    return templates.TemplateResponse(request, "partials/history.html", {"history": HISTORY, "t": t})
 
 
 @app.delete("/api/history/{index}", response_class=HTMLResponse)
 def delete_history_item(request: Request, index: int):
     """Remove a single session history entry by zero-based index."""
+    _, t = get_t(request)
     if 0 <= index < len(HISTORY):
         HISTORY.pop(index)
-    return templates.TemplateResponse(request, "partials/history.html", {"history": HISTORY})
+        _save_history()
+    return templates.TemplateResponse(request, "partials/history.html", {"history": HISTORY, "t": t})
 
 
 @app.get("/api/models", response_class=HTMLResponse)

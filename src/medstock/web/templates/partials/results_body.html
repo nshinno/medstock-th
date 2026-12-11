@@ -1,0 +1,283 @@
+{# Core results view: warnings + comparison table FIRST; raw shop details collapsed quietly below. #}
+<div class="space-y-4 animate-enter">
+
+  <!-- Supplier Warnings / Auth Expired -->
+  {% if warnings %}
+  <div class="space-y-2">
+    {% for w in warnings %}
+    <div class="flex items-start gap-2.5 rounded-[12px] border border-line bg-surface px-3.5 py-2.5 text-[13px] t-surface">
+      <span class="mt-1.5 h-2 w-2 rounded-full shrink-0
+        {% if w.status == 'AUTH_EXPIRED' %}bg-warn
+        {% elif w.status == 'NO_RESULTS' %}bg-muted
+        {% else %}bg-danger{% endif %}"></span>
+      <div class="min-w-0">
+        <span class="font-medium text-ink">
+          {% if w.status == "AUTH_EXPIRED" %}{{ t.login_expired }} · {% endif %}{{ w.supplier }}
+        </span>
+        <span class="text-body"> — {{ w.message }}</span>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <!-- Per-Medicine Tabbed, Multi-Sortable & Checkbox-Filterable Comparison Table -->
+  {% if groups %}
+  <div x-data="{
+         groups: [],
+         activeMed: 0,
+         filterText: '',
+         selectedSuppliers: [],
+         shopMenuOpen: false,
+         inStockOnly: false,
+         sorts: [{ col: 'price_num', dir: 'asc' }],
+         init() {
+           this.groups = JSON.parse(this.$refs.data.textContent);
+           this.syncSuppliers();
+         },
+         get currentRows() {
+           return (this.groups[this.activeMed] || { rows: [] }).rows;
+         },
+         get supplierOptions() {
+           return [...new Set(this.currentRows.map(r => r.supplier))];
+         },
+         syncSuppliers() {
+           this.selectedSuppliers = [...this.supplierOptions];
+         },
+         switchMed(idx) {
+           this.activeMed = idx;
+           this.shopMenuOpen = false;
+           this.syncSuppliers();
+         },
+         toggleSupplier(name) {
+           if (this.selectedSuppliers.includes(name)) {
+             this.selectedSuppliers = this.selectedSuppliers.filter(s => s !== name);
+           } else {
+             this.selectedSuppliers = [...this.selectedSuppliers, name];
+           }
+         },
+         toggleSort(col) {
+           const idx = this.sorts.findIndex(s => s.col === col);
+           if (idx === -1) {
+             this.sorts = [{ col, dir: 'asc' }, ...this.sorts];
+           } else if (this.sorts[idx].dir === 'asc') {
+             this.sorts = this.sorts.map((s, i) => i === idx ? { ...s, dir: 'desc' } : s);
+           } else {
+             this.sorts = this.sorts.filter((_, i) => i !== idx);
+           }
+         },
+         sortBadge(col) {
+           const idx = this.sorts.findIndex(s => s.col === col);
+           if (idx === -1) return '';
+           const arrow = this.sorts[idx].dir === 'asc' ? '↑' : '↓';
+           return this.sorts.length > 1 ? `${idx + 1}${arrow}` : arrow;
+         },
+         get visibleRows() {
+           const q = this.filterText.trim().toLowerCase();
+           const allowed = new Set(this.selectedSuppliers);
+           let list = this.currentRows.filter(r => {
+             if (!allowed.has(r.supplier)) return false;
+             if (this.inStockOnly && r.stock !== 'In stock') return false;
+             if (q) {
+               const hay = `${r.raw_item} ${r.generic} ${r.brand} ${r.promo} ${r.unit_display} ${r.supplier}`.toLowerCase();
+               if (!hay.includes(q)) return false;
+             }
+             return true;
+           });
+           if (!this.sorts.length) return list;
+           return [...list].sort((a, b) => {
+             for (const { col, dir } of this.sorts) {
+               const mult = dir === 'asc' ? 1 : -1;
+               const av = a[col], bv = b[col];
+               const aEmpty = av === null || av === '' || av === '-';
+               const bEmpty = bv === null || bv === '' || bv === '-';
+               if (aEmpty && bEmpty) continue;
+               if (aEmpty) return 1;
+               if (bEmpty) return -1;
+               const cmp = (typeof av === 'number' && typeof bv === 'number')
+                 ? (av - bv)
+                 : String(av).localeCompare(String(bv));
+               if (cmp !== 0) return cmp * mult;
+             }
+             return 0;
+           });
+         }
+       }"
+       class="rounded-[12px] border border-line bg-surface t-surface">
+
+    <script type="application/json" x-ref="data">{{ groups|tojson }}</script>
+
+    <!-- Medicine Tabs Bar -->
+    <div class="flex items-center gap-1.5 overflow-x-auto border-b border-line bg-subtle/40 px-3 py-2 rounded-t-[12px]" role="tablist">
+      <template x-for="(g, idx) in groups" :key="idx">
+        <button type="button" role="tab"
+                @click="switchMed(idx)"
+                :aria-selected="(activeMed === idx).toString()"
+                :class="activeMed === idx
+                  ? 'bg-surface text-ink border-line shadow-[0_1px_1px_rgba(0,0,0,0.03)]'
+                  : 'border-transparent text-body hover:text-ink hover:bg-subtle/70'"
+                class="h-7 px-2.5 rounded-[6px] border text-[12px] font-medium inline-flex items-center gap-2 shrink-0 t-surface cursor-pointer">
+          <span class="max-w-[180px] truncate" x-text="g.medicine"></span>
+          <span class="font-mono text-[11px] text-muted" x-text="g.rows.length"></span>
+        </button>
+      </template>
+    </div>
+
+    <!-- Filter & Multi-Sort Toolbar -->
+    <div class="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-3 py-2 t-surface">
+      <input type="search" x-model="filterText" placeholder="{{ t.filter_placeholder }}"
+             class="h-7 flex-1 min-w-[180px] rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] text-ink placeholder:text-faint focus:border-accent t-surface">
+
+      <!-- Shop Checkbox Popover -->
+      <div class="relative" @click.outside="shopMenuOpen = false">
+        <button type="button" @click="shopMenuOpen = !shopMenuOpen"
+                class="h-7 px-2.5 rounded-[6px] border border-line bg-canvas text-[12px] font-medium text-ink hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
+          <span>{{ t.col_supplier }}</span>
+          <span class="font-mono text-[11px] text-muted" x-text="`(${selectedSuppliers.length}/${supplierOptions.length})`"></span>
+          <svg class="w-3 h-3 text-muted" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M3 4.5L6 7.5l3-3"/>
+          </svg>
+        </button>
+        <div x-show="shopMenuOpen" x-cloak
+             x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-180"
+             x-transition:enter-start="opacity-0 scale-95 -translate-y-1"
+             x-transition:enter-end="opacity-100 scale-100 translate-y-0"
+             x-transition:leave="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-120"
+             x-transition:leave-start="opacity-100 scale-100 translate-y-0"
+             x-transition:leave-end="opacity-0 scale-95 -translate-y-1"
+             class="origin-top-left absolute left-0 mt-1.5 z-30 w-52 rounded-[8px] border border-line bg-surface p-2 shadow-[0_4px_12px_rgba(0,0,0,0.08)] space-y-1">
+          <div class="flex items-center justify-between px-1.5 pb-1.5 border-b border-line font-mono text-[11px]">
+            <button type="button" @click="selectedSuppliers = [...supplierOptions]" class="text-body hover:text-ink cursor-pointer">{{ t.select_all }}</button>
+            <button type="button" @click="selectedSuppliers = []" class="text-body hover:text-danger cursor-pointer">{{ t.select_none }}</button>
+          </div>
+          <template x-for="s in supplierOptions" :key="s">
+            <label class="flex items-center gap-2 px-1.5 py-1 rounded-[6px] hover:bg-subtle text-[12px] text-ink cursor-pointer select-none">
+              <input type="checkbox" :checked="selectedSuppliers.includes(s)" @change="toggleSupplier(s)"
+                     class="rounded border-line accent-accent cursor-pointer">
+              <span class="truncate" x-text="s"></span>
+            </label>
+          </template>
+        </div>
+      </div>
+
+      <button type="button" @click="inStockOnly = !inStockOnly"
+              :class="inStockOnly ? 'bg-ink text-on-primary border-ink' : 'bg-canvas text-body border-line hover:text-ink'"
+              class="h-7 px-2.5 rounded-[6px] border text-[12px] font-medium t-surface cursor-pointer">
+        {{ t.in_stock_only }}
+      </button>
+
+      <button type="button" x-show="sorts.length > 1" x-cloak
+              @click="sorts = [{ col: 'price_num', dir: 'asc' }]"
+              class="h-7 px-2 rounded-[6px] border border-line bg-canvas font-mono text-[11px] text-muted hover:text-ink t-surface cursor-pointer">
+        {{ t.reset_sort }}
+      </button>
+
+      <span class="font-mono text-[11px] text-muted ml-auto" x-text="`${visibleRows.length} / ${currentRows.length}`"></span>
+    </div>
+
+    <!-- Comparison Table -->
+    <div x-show="visibleRows.length > 0" class="overflow-x-auto rounded-b-[12px]">
+      <table class="w-full text-left border-collapse">
+        <thead>
+          <tr class="border-b border-line bg-subtle/40 font-mono text-[11px] font-medium uppercase tracking-[0.04em] text-muted select-none">
+            <th @click="toggleSort('supplier')" class="px-3 py-2.5 whitespace-nowrap cursor-pointer hover:text-ink t-surface">
+              <span>{{ t.col_supplier }}</span>
+              <span class="ml-1 text-accent" x-show="sortBadge('supplier')" x-text="sortBadge('supplier')"></span>
+            </th>
+            <th @click="toggleSort('raw_item')" class="px-3 py-2.5 min-w-[220px] cursor-pointer hover:text-ink t-surface">
+              <span>{{ t.col_item }}</span>
+              <span class="ml-1 text-accent" x-show="sortBadge('raw_item')" x-text="sortBadge('raw_item')"></span>
+            </th>
+            <th @click="toggleSort('stock')" class="px-3 py-2.5 whitespace-nowrap cursor-pointer hover:text-ink t-surface">
+              <span>{{ t.col_stock }}</span>
+              <span class="ml-1 text-accent" x-show="sortBadge('stock')" x-text="sortBadge('stock')"></span>
+            </th>
+            <th @click="toggleSort('price_num')" class="px-3 py-2.5 text-right whitespace-nowrap cursor-pointer hover:text-ink t-surface">
+              <span>{{ t.col_price }}</span>
+              <span class="ml-1 text-accent" x-show="sortBadge('price_num')" x-text="sortBadge('price_num')"></span>
+            </th>
+            <th @click="toggleSort('unit_display')" class="px-3 py-2.5 whitespace-nowrap cursor-pointer hover:text-ink t-surface">
+              <span>{{ t.col_unit }}</span>
+              <span class="ml-1 text-accent" x-show="sortBadge('unit_display')" x-text="sortBadge('unit_display')"></span>
+            </th>
+            <th @click="toggleSort('expiry_key')" class="px-3 py-2.5 whitespace-nowrap cursor-pointer hover:text-ink t-surface">
+              <span>{{ t.col_expiry }}</span>
+              <span class="ml-1 text-accent" x-show="sortBadge('expiry_key')" x-text="sortBadge('expiry_key')"></span>
+            </th>
+            <th class="px-3 py-2.5 min-w-[140px]">{{ t.col_promo }}</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-line text-[13px]">
+          <template x-for="(r, idx) in visibleRows" :key="idx">
+            <tr class="hover:bg-subtle/40 align-top t-surface">
+              <td class="px-3 py-2.5 whitespace-nowrap">
+                <span class="inline-block rounded-[6px] border border-line bg-canvas px-2 py-0.5 text-[11px] font-medium text-ink" x-text="r.supplier"></span>
+              </td>
+              <td class="px-3 py-2.5">
+                <div class="font-medium text-ink leading-snug" x-text="r.raw_item"></div>
+                <div x-show="r.generic !== '-' || r.brand !== '-'" class="mt-0.5 text-[11px] text-muted leading-snug"
+                     x-text="[r.generic, r.brand].filter(v => v && v !== '-').join(' · ')"></div>
+              </td>
+              <td class="px-3 py-2.5 whitespace-nowrap">
+                <span class="inline-flex items-center gap-1.5 text-[12px] font-medium"
+                      :class="r.stock === 'Out of stock' ? 'text-danger' : r.stock === 'Low stock' ? 'text-warn' : r.stock === 'In stock' ? 'text-ink' : 'text-muted'">
+                  <span class="h-1.5 w-1.5 rounded-full shrink-0"
+                        :class="r.stock === 'In stock' ? 'bg-success' : r.stock === 'Low stock' ? 'bg-warn' : r.stock === 'Out of stock' ? 'bg-danger' : 'bg-faint'"></span>
+                  <span x-text="r.stock_label"></span>
+                </span>
+              </td>
+              <td class="px-3 py-2.5 text-right font-mono text-[12px] font-medium text-ink whitespace-nowrap" x-text="r.price"></td>
+              <td class="px-3 py-2.5 font-mono text-[12px] text-body whitespace-nowrap" x-text="r.unit_display"></td>
+              <td class="px-3 py-2.5 font-mono text-[12px] whitespace-nowrap">
+                <div :class="r.expiry !== '-' ? 'text-ink' : 'text-faint'" x-text="r.expiry"></div>
+                <div x-show="r.lot !== '-'" class="text-[11px] text-muted" x-text="`Lot ${r.lot}`"></div>
+              </td>
+              <td class="px-3 py-2.5 text-[12px] leading-snug"
+                  :class="r.promo !== '-' ? 'text-ink' : 'text-faint'" x-text="r.promo"></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
+
+    <div x-show="visibleRows.length === 0" class="px-5 py-8 text-center text-[13px] text-muted">{{ t.no_items_tab }}</div>
+
+  </div>
+  {% endif %}
+
+  <!-- Optional collapsed raw source details tucked below the table -->
+  {% if traces %}
+  <details class="tool-row">
+    <summary class="inline-flex items-center gap-1.5 text-[12px] text-muted hover:text-ink cursor-pointer select-none t-surface">
+      <svg class="tool-chevron w-3 h-3 shrink-0" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+        <path d="M4.5 2.5L8 6l-3.5 3.5"/>
+      </svg>
+      <span>{{ t.raw_details }}</span>
+      <span class="font-mono text-[11px] text-faint">({{ '%.1f'|format((duration_ms or 0) / 1000) }} {{ t.sec_unit }} · {{ timestamp }})</span>
+    </summary>
+    <div class="mt-2 rounded-[12px] border border-line bg-surface divide-y divide-line overflow-hidden t-surface">
+      {% for tr in traces %}
+      <details class="tool-row">
+        <summary class="h-9 px-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-subtle/60 select-none t-surface">
+          <span class="flex items-center gap-2.5 min-w-0">
+            <svg class="tool-chevron w-3 h-3 text-muted shrink-0" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M4.5 2.5L8 6l-3.5 3.5"/>
+            </svg>
+            <span class="h-2 w-2 rounded-full shrink-0
+              {% if tr.status == 'OK' %}bg-success
+              {% elif tr.status == 'AUTH_EXPIRED' %}bg-warn
+              {% else %}bg-danger{% endif %}"></span>
+            <span class="text-[12px] font-medium text-ink truncate">{{ tr.target }}</span>
+          </span>
+          <span class="font-mono text-[11px] text-muted shrink-0">{{ tr.summary }}</span>
+        </summary>
+        <div class="border-t border-line bg-subtle p-3" data-lenis-prevent>
+          <pre class="font-mono text-[12px] leading-relaxed text-body whitespace-pre-wrap break-words max-h-48 overflow-auto">{{ tr.raw }}</pre>
+        </div>
+      </details>
+      {% endfor %}
+    </div>
+  </details>
+  {% endif %}
+
+</div>

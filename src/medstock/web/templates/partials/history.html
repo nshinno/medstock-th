@@ -4,10 +4,13 @@
     <button type="button"
             data-query="{{ h.query }}"
             @click="fillSearch($el.dataset.query)"
+            hx-get="/api/history/{{ loop.index0 }}"
+            hx-target="#results"
+            hx-swap="innerHTML"
             class="flex-1 min-w-0 text-left px-2 py-1.5 cursor-pointer">
       <div class="text-[13px] text-ink truncate">{{ h.query }}</div>
       <div class="font-mono text-[11px] text-muted flex justify-between gap-2">
-        <span class="truncate">{{ h.count }} items</span>
+        <span class="truncate">{{ h.count }} {{ t.items_suffix }}</span>
         <span class="shrink-0">{{ h.timestamp }}</span>
       </div>
     </button>
@@ -24,5 +27,5 @@
   </div>
   {% endfor %}
 {% else %}
-  <p class="px-2 py-1.5 text-[12px] text-faint">Searches in this session appear here.</p>
+  <p class="px-2 py-1.5 text-[12px] text-faint">{{ t.history_empty }}</p>
 {% endif %}

@@ -14,6 +14,11 @@ from medstock.suppliers import ADAPTERS
 
 # Path segments associated with state-mutating e-commerce actions; blocked unconditionally.
 BLOCKED_WORDS = ("/cart", "/order", "/checkout", "/buy")
+# Explicit allowlist of verified read-only catalog search POST endpoints (never transactional).
+ALLOWED_READ_POSTS = (
+    "https://spdrug.com/api/product/list",
+    "https://spdrug.com/api/product/count",
+)
 # URL heuristics used to detect session expiration via authentication redirects.
 LOGIN_HINTS = ("/login", "/signin", "/sign-in", "/sign_in", "/sso", "/auth")
 
@@ -44,10 +49,12 @@ def configured_suppliers() -> list[str]:
 
 
 async def _safety_blocker(route: Route) -> None:
-    """Enforce read-only execution by aborting non-GET requests and transactional endpoints."""
+    """Enforce read-only execution by aborting transactional URLs and non-allowlisted non-GET requests."""
     req = route.request
     url = req.url.lower().split("?")[0]
-    if req.method != "GET" or any(w in url for w in BLOCKED_WORDS):
+    if any(w in url for w in BLOCKED_WORDS):
+        await route.abort()
+    elif req.method != "GET" and url not in ALLOWED_READ_POSTS:
         await route.abort()
     else:
         await route.continue_()
@@ -79,7 +86,7 @@ async def _run_one(browser: Browser, supplier_id: str, medicine_name: str) -> Su
         await context.route("**/*", _safety_blocker)  # applies to every tab/popup
         page = await context.new_page()
         page.set_default_timeout(15_000)
-        await page.goto(adapter.START_URL)
+        await page.goto(adapter.START_URL, wait_until="domcontentloaded")
         if await _looks_like_login(page):
             return SupplierResult(supplier_id, AUTH_EXPIRED, message=LOGIN_EXPIRED_MESSAGE)
         return SupplierResult(supplier_id, OK, items=await adapter.search(page, medicine_name))

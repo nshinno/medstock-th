@@ -26,6 +26,7 @@ RESULTS_CONTAINERS = (
 # Individual item locators evaluated strictly inside a results container.
 ITEM_SELECTORS = (
     "table tbody tr",
+    ".products .product",
     ".product-card",
     ".product-item",
     "[class*='product-card']",
@@ -80,9 +81,18 @@ async def extract_items(
             continue
         results: list[str] = []
         for i in range(min(count, limit)):
-            text = _clean_item_text(await items.nth(i).inner_text())
-            if text:
-                results.append(text)
+            item = items.nth(i)
+            text = _clean_item_text(await item.inner_text())
+            if not text:
+                continue
+            # Promote card heading (e.g. WooCommerce product title) to line 1 over category labels.
+            title_loc = item.locator(".woocommerce-loop-product__title, h2, h3").first
+            if await title_loc.count() > 0:
+                title = (await title_loc.inner_text()).strip()
+                if title and not text.startswith(title):
+                    lines = [ln for ln in text.splitlines() if ln != title]
+                    text = "\n".join([title, *lines])
+            results.append(text)
         if results:
             return results
     return []

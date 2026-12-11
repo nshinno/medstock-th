@@ -1,0 +1,228 @@
+"""Lightweight bilingual (English / Thai) pharmacy-friendly UI copy registry."""
+from fastapi import Request
+
+DEFAULT_LANG = "en"
+
+TRANSLATIONS: dict[str, dict[str, str]] = {
+    "en": {
+        "safe_badge": "Price Check Only",
+        "tab_search": "Compare Prices",
+        "tab_assistant": "Assistant",
+        "light": "Light",
+        "dark": "Dark",
+        "new_search": "New search",
+        "toast_new_search": "Started a new search",
+        "suppliers": "My Shops",
+        "ready": "Connected",
+        "no_auth": "Sign in needed",
+        "no_suppliers": "No shops added yet",
+        "session_history": "Recent Searches",
+        "clear_history": "Clear",
+        "history_empty": "Your recent medicine searches will appear here.",
+        "items_suffix": "items",
+        "search_title": "Compare Medicine Prices",
+        "search_subtitle": "Check live stock, prices, and expiry dates across your connected shops.",
+        "medicine_name": "Medicine name",
+        "medicine_placeholder": "e.g. Paracetamol 500mg",
+        "add_medicine": "Add another medicine",
+        "search_btn": "Search",
+        "searching_btn": "Searching…",
+        "searching": "Checking prices across your shops…",
+        "stage_1": "Connecting to your shops…",
+        "stage_2": "Reading current stock & prices…",
+        "stage_3": "Organizing results for comparison…",
+        "toast_loaded_history": "Loaded previous search",
+        "toast_models_refreshed": "AI models updated",
+        "toast_history_cleared": "Recent searches cleared",
+        "toast_search_done": "Prices updated",
+        "empty_prompt": "Enter a medicine name above to compare prices and stock across your shops.",
+        "empty_guard": "Safe mode: MedStock only reads prices and never places orders.",
+        "assistant_title": "Pharmacy Assistant",
+        "assistant_subtitle": "Ask questions about your latest price comparison in Thai or English.",
+        "refresh_snapshot": "Update prices",
+        "assistant_ready": "Hello! Search for a medicine first, then ask me to compare prices, find the cheapest option, or check expiry dates.",
+        "approval_label": "Update prices?",
+        "approval_desc": "Check the latest stock and prices from your connected shops now.",
+        "reject": "Cancel",
+        "approve": "Check now",
+        "ask_placeholder": "Ask e.g. Which shop has the cheapest Paracetamol?",
+        "waiting_ollama": "Thinking…",
+        "ask_btn": "Send",
+        "sending_btn": "Sending…",
+        "live_snapshot": "Latest Summary",
+        "idle": "No search yet",
+        "query": "Searched",
+        "listings": "Items found",
+        "in_stock_count": "In stock",
+        "time_taken": "Time",
+        "sec_unit": "s",
+        "no_snapshot": "Run a search to see a quick summary here.",
+        "safety_title": "Safety",
+        "safety_note": "Read-only mode is active. MedStock only views prices and stock — it never adds to cart or places orders.",
+        "assistant_status": "AI Assistant",
+        "ai_ready": "Ready",
+        "ai_offline": "Offline",
+        "shops_connected": "Shops connected",
+        "raw_details": "Show raw details from shops",
+        "login_expired": "Sign-in expired",
+        "col_medicine": "Medicine",
+        "col_supplier": "Shop",
+        "col_item": "Product",
+        "col_stock": "Status",
+        "col_price": "Price",
+        "col_unit": "Unit",
+        "col_expiry": "Expiry / Lot",
+        "col_promo": "Promotion",
+        "filter_placeholder": "Filter by product name, brand, or promo…",
+        "all_suppliers": "All shops",
+        "select_all": "All",
+        "select_none": "None",
+        "reset_sort": "Reset sort",
+        "all_stock": "All status",
+        "in_stock_only": "In stock only",
+        "no_items_tab": "No matching products found for this medicine.",
+        "stock_in": "In stock",
+        "stock_low": "Low stock",
+        "stock_out": "Out of stock",
+        "stock_unknown": "Check shop",
+    },
+    "th": {
+        "safe_badge": "ดูราคาเท่านั้น",
+        "tab_search": "เปรียบเทียบราคายา",
+        "tab_assistant": "ผู้ช่วย AI",
+        "light": "สว่าง",
+        "dark": "มืด",
+        "new_search": "ค้นหาใหม่",
+        "toast_new_search": "เริ่มการค้นหาใหม่แล้ว",
+        "suppliers": "ร้านจำหน่ายยา",
+        "ready": "เชื่อมต่อแล้ว",
+        "no_auth": "ยังไม่เข้าสู่ระบบ",
+        "no_suppliers": "ยังไม่ได้เพิ่มร้านจำหน่าย",
+        "session_history": "ค้นหาล่าสุด",
+        "clear_history": "ล้างทั้งหมด",
+        "history_empty": "ประวัติการค้นหายาของคุณจะแสดงที่นี่",
+        "items_suffix": "รายการ",
+        "search_title": "ค้นหาและเปรียบเทียบราคายา",
+        "search_subtitle": "ตรวจสอบสต็อก ราคา และวันหมดอายุล่าสุดจากร้านจำหน่ายที่เชื่อมต่อไว้",
+        "medicine_name": "ชื่อยา",
+        "medicine_placeholder": "เช่น Paracetamol 500mg หรือ พาราเซตามอล",
+        "add_medicine": "เพิ่มชื่อยาอีกตัว",
+        "search_btn": "ค้นหา",
+        "searching_btn": "กำลังค้นหา…",
+        "searching": "กำลังเช็คราคาจากร้านจำหน่ายของคุณ…",
+        "stage_1": "กำลังเชื่อมต่อร้านจำหน่ายยา…",
+        "stage_2": "กำลังอ่านราคาและสต็อกสินค้า…",
+        "stage_3": "กำลังจัดตารางเปรียบเทียบ…",
+        "toast_loaded_history": "โหลดผลค้นหาเดิมแล้ว",
+        "toast_models_refreshed": "อัปเดตรายชื่อ AI แล้ว",
+        "toast_history_cleared": "ล้างประวัติการค้นหาแล้ว",
+        "toast_search_done": "อัปเดตราคาเรียบร้อย",
+        "empty_prompt": "พิมพ์ชื่อยาด้านบนเพื่อเปรียบเทียบราคาและสต็อกจากทุกร้านพร้อมกัน",
+        "empty_guard": "ปลอดภัย: ระบบดูราคาและสต็อกเท่านั้น ไม่มีการกดสั่งซื้อหรือหยิบใส่ตะกร้า",
+        "assistant_title": "ผู้ช่วยร้านยา AI",
+        "assistant_subtitle": "สอบถามหรือให้ช่วยเปรียบเทียบจากผลค้นหาราคาล่าสุดได้ทันที",
+        "refresh_snapshot": "อัปเดตราคาล่าสุด",
+        "assistant_ready": "สวัสดีครับ ลองค้นหายาก่อน แล้วถามให้ช่วยเปรียบเทียบราคา หาร้านที่ถูกที่สุด หรือดูวันหมดอายุได้เลย",
+        "approval_label": "อัปเดตราคาล่าสุด?",
+        "approval_desc": "ต้องการดึงราคาและสต็อกล่าสุดจากร้านจำหน่ายตอนนี้หรือไม่",
+        "reject": "ยกเลิก",
+        "approve": "ดึงราคาเลย",
+        "ask_placeholder": "ถาม เช่น ร้านไหนขาย Paracetamol ถูกที่สุด?",
+        "waiting_ollama": "กำลังคิดคำตอบ…",
+        "ask_btn": "ส่ง",
+        "sending_btn": "กำลังส่ง…",
+        "live_snapshot": "สรุปการค้นหาล่าสุด",
+        "idle": "ยังไม่ค้นหา",
+        "query": "ยาที่ค้นหา",
+        "listings": "พบทั้งหมด",
+        "in_stock_count": "มีสินค้าพร้อมส่ง",
+        "time_taken": "ใช้เวลา",
+        "sec_unit": "วิ",
+        "no_snapshot": "เมื่อค้นหายาแล้ว สรุปภาพรวมจะแสดงที่นี่",
+        "safety_title": "ความปลอดภัย",
+        "safety_note": "ระบบทำงานแบบดูข้อมูลอย่างเดียว ไม่มีการเพิ่มสินค้าลงตะกร้าหรือสั่งซื้อแทนคุณ",
+        "assistant_status": "ผู้ช่วย AI",
+        "ai_ready": "พร้อมใช้งาน",
+        "ai_offline": "ไม่ได้เปิดใช้งาน",
+        "shops_connected": "ร้านที่เชื่อมต่อ",
+        "raw_details": "ดูรายละเอียดข้อมูลดิบจากร้านค้า",
+        "login_expired": "ต้องเข้าสู่ระบบใหม่",
+        "col_medicine": "ชื่อยา",
+        "col_supplier": "ร้านจำหน่าย",
+        "col_item": "รายการสินค้า",
+        "col_stock": "สถานะ",
+        "col_price": "ราคา",
+        "col_unit": "หน่วย",
+        "col_expiry": "หมดอายุ / Lot",
+        "col_promo": "โปรโมชัน",
+        "filter_placeholder": "กรองชื่อยา ยี่ห้อ หรือโปรโมชัน…",
+        "all_suppliers": "ทุกร้าน",
+        "select_all": "เลือกทั้งหมด",
+        "select_none": "ไม่เลือก",
+        "reset_sort": "รีเซ็ตการเรียง",
+        "all_stock": "ทุกสถานะ",
+        "in_stock_only": "เฉพาะที่มีสินค้า",
+        "no_items_tab": "ไม่พบรายการสินค้าที่ตรงกับคำค้นหานี้",
+        "stock_in": "มีสินค้า",
+        "stock_low": "ใกล้หมด",
+        "stock_out": "สินค้าหมด",
+        "stock_unknown": "ตรวจสอบที่ร้าน",
+    },
+}
+
+STOCK_KEYS = {
+    "In stock": "stock_in",
+    "Low stock": "stock_low",
+    "Out of stock": "stock_out",
+    "Unknown": "stock_unknown",
+}
+
+TH_TO_EN_UNITS = (
+    ("กระปุก", "Jar"),
+    ("กล่อง", "Box"),
+    ("ขวด", "Bottle"),
+    ("แผง", "Strip"),
+    ("แผ่น", "Sheet"),
+    ("หลอด", "Tube"),
+    ("ซอง", "Sachet"),
+    ("เม็ด", "Tab"),
+    ("แคปซูล", "Cap"),
+    ("ตลับ", "Case"),
+    ("แพ็ค", "Pack"),
+    ("ถุง", "Bag"),
+    ("โหล", "Dozen"),
+    ("ชิ้น", "Pc"),
+    ("ลัง", "Carton"),
+    ("ชุด", "Set"),
+    ("คู่", "Pair"),
+    ("อัน", "Pc"),
+)
+
+
+def localize_unit(unit: str, lang: str) -> str:
+    """Display supplier unit strings in the active UI language ('en' or 'th'), or blank if absent."""
+    if not unit or unit == "-":
+        return ""
+    if ";" in unit:
+        th_part, en_part = [p.strip() for p in unit.split(";", 1)]
+        return (en_part or th_part) if lang == "en" else (th_part or en_part)
+    if lang == "th":
+        return unit
+    out = unit
+    if out.startswith("ก."):
+        out = "Box · " + out[2:]
+    for th, en in TH_TO_EN_UNITS:
+        out = out.replace(th, f" {en}").strip()
+    return " ".join(out.split())
+
+
+def get_lang(request: Request) -> str:
+    """Resolve active UI language ('en' or 'th') from the browser cookie."""
+    lang = request.cookies.get("lang", DEFAULT_LANG)
+    return lang if lang in TRANSLATIONS else DEFAULT_LANG
+
+
+def get_t(request: Request) -> tuple[str, dict[str, str]]:
+    """Return ``(lang_code, translation_dict)`` for the current HTTP request."""
+    lang = get_lang(request)
+    return lang, TRANSLATIONS[lang]

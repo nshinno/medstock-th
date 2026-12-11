@@ -7,7 +7,7 @@ from medstock.config import OLLAMA_MODEL, OLLAMA_URL
 
 # System prompt enforcing strict factual grounding against the active comparison snapshot.
 SYSTEM_PROMPT = (
-    "You are a concise, practical assistant for a Thai pharmacy owner using MedStock. "
+    "You are a concise, practical assistant for a pharmacy owner using MedStock. "
     "Answer in the same language the user writes in (Thai or English). "
     "Base stock, price, promo, and delivery comparisons strictly on the provided live supplier snapshot. "
     "Never invent prices or availability. If no snapshot is loaded, still help with general pharmacy business "

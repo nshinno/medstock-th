@@ -1,0 +1,13 @@
+<div class="rounded-[12px] border border-line bg-surface px-5 py-6 text-center animate-enter t-surface">
+  <p class="text-[14px] text-body">{{ t.empty_prompt }}</p>
+  <p class="text-[12px] text-muted mt-1">{{ t.empty_guard }}</p>
+</div>
+
+<!-- Out-of-band update: reset Right Summary Panel -->
+<div id="inspector-snapshot" hx-swap-oob="true" class="p-4 border-b border-line space-y-2.5">
+  <div class="flex items-center justify-between">
+    <span class="text-[12px] font-medium text-muted">{{ t.live_snapshot }}</span>
+    <span class="font-mono text-[11px] text-faint">{{ t.idle }}</span>
+  </div>
+  <p class="text-[12px] text-faint">{{ t.no_snapshot }}</p>
+</div>
