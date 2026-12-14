@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT_DIR / "src"))
 
-from medstock.config import RECORDINGS_DIR, SUPPLIERS, login_file, supplier_id  # noqa: E402
+from medstock.config import AUTH_DIR, RECORDINGS_DIR, SUPPLIERS, login_file, supplier_id  # noqa: E402
 from medstock.suppliers import ADAPTERS  # noqa: E402
 
 SUPPLIERS_DIR = ROOT_DIR / "src" / "medstock" / "suppliers"
@@ -25,6 +25,7 @@ LINE = "=" * 60
 # Matches recorded `.fill("...")` or `.fill('...')` calls to parameterize with `medicine_name`.
 FILL_LITERAL_RE = re.compile(r'\.fill\((["\'])(?:\\.|(?!\1).)*\1\)')
 GOTO_URL_RE = re.compile(r'await page\.goto\((["\'])(.*?)\1')
+LOGIN_FIELD_RE = re.compile(r'password|passwd|username|user_?name|email|login|signin|รหัสผ่าน|ชื่อผู้ใช้', re.I)
 
 
 def recording_file(name: str) -> Path:
@@ -41,11 +42,15 @@ def start_url_for(name: str, fallback_url: str, has_auth: bool) -> str:
     return fallback_url
 
 
-def build_adapter_source(name: str, recording_text: str, default_url: str) -> str:
-    """Convert a raw Playwright Codegen script into a parameterized supplier adapter."""
+def build_adapter_source(name: str, recording_text: str, default_url: str) -> tuple[str, bool]:
+    """Convert a raw Playwright Codegen script into a parameterized supplier adapter.
+
+    Returns ``(source_code, parameterized_ok)``. Uses the last non-login ``.fill(...)``
+    call as the search input so accidental login steps during recording don't hijack
+    ``medicine_name``.
+    """
     start_url = default_url
-    steps: list[str] = []
-    parameterized = False
+    raw_steps: list[str] = []
 
     for raw_line in recording_text.splitlines():
         line = raw_line.strip()
@@ -53,18 +58,26 @@ def build_adapter_source(name: str, recording_text: str, default_url: str) -> st
             continue
         # Capture the first non-login goto as START_URL and omit duplicate initial navigation.
         m_goto = GOTO_URL_RE.search(line)
-        if m_goto and not steps:
+        if m_goto and not raw_steps:
             if "/login" not in m_goto.group(2).lower():
                 start_url = m_goto.group(2)
             continue
-        # Replace the first recorded `.fill("...")` literal with the `medicine_name` parameter.
-        if not parameterized and FILL_LITERAL_RE.search(line):
-            line = FILL_LITERAL_RE.sub(".fill(medicine_name)", line, count=1)
-            parameterized = True
-        steps.append(f"    {line}")
+        # Drop any login-form interactions if the user had to sign in during recording.
+        if LOGIN_FIELD_RE.search(line):
+            continue
+        raw_steps.append(line)
 
+    # Parameterize the LAST recorded `.fill("...")` call (the actual search box, not an earlier field).
+    fill_indices = [i for i, ln in enumerate(raw_steps) if FILL_LITERAL_RE.search(ln)]
+    parameterized = False
+    if fill_indices:
+        target_idx = fill_indices[-1]
+        raw_steps[target_idx] = FILL_LITERAL_RE.sub(".fill(medicine_name)", raw_steps[target_idx], count=1)
+        parameterized = True
+
+    steps = [f"    {ln}" for ln in raw_steps]
     body = "\n".join(steps) if steps else "    pass"
-    return (
+    source = (
         f'"""Auto-generated read-only search adapter for {name}."""\n'
         "from playwright.async_api import Page\n\n"
         "from medstock.suppliers._base import extract_items\n\n"
@@ -76,6 +89,7 @@ def build_adapter_source(name: str, recording_text: str, default_url: str) -> st
         "    await page.wait_for_timeout(1500)\n"
         "    return await extract_items(page)\n"
     )
+    return source, parameterized
 
 
 def generate_adapter(name: str, rec_path: Path, default_url: str) -> None:
@@ -87,16 +101,18 @@ def generate_adapter(name: str, rec_path: Path, default_url: str) -> None:
         if ans != "y":
             print("  Kept existing adapter unchanged.\n")
             return
-    source = build_adapter_source(name, rec_path.read_text(encoding="utf-8"), default_url)
+    source, parameterized = build_adapter_source(name, rec_path.read_text(encoding="utf-8"), default_url)
     adapter_path.write_text(source, encoding="utf-8")
     print(f"  Generated adapter: src/medstock/suppliers/{sid}.py")
-    if sid not in ADAPTERS:
-        print(f"  Note: register '{sid}' in src/medstock/suppliers/__init__.py to enable it in the UI.")
-    print()
+    if not parameterized:
+        print("  WARNING: No search box typing (.fill) was detected in your recording!")
+        print("           Re-record and type a medicine name into the search box, then press Enter.")
+    print("  Next step: restart `fastapi dev src/medstock/web/app.py` to load the updated adapter.\n")
 
 
 def record_one(name: str, url: str) -> None:
     """Launch an isolated Playwright Codegen session and auto-generate its supplier adapter."""
+    AUTH_DIR.mkdir(exist_ok=True)
     RECORDINGS_DIR.mkdir(exist_ok=True)
     state = login_file(name)
     out = recording_file(name)
@@ -108,14 +124,15 @@ def record_one(name: str, url: str) -> None:
     if has_auth:
         print("  1. Your saved login session has been loaded automatically.")
     else:
-        print("  1. No saved login found; sign in inside the window if prompted.")
-    print("  2. Search for a medicine and open the result/detail view.")
-    print("     (Read-only: do NOT click add-to-cart, checkout, or order.)")
+        print("  1. No saved login found; sign in inside the window (it will be saved automatically).")
+    print("  2. Type a medicine name in the search box and press Enter (or click Search).")
+    print("     WAIT for the results list — do NOT click into a single product or add-to-cart.")
     print("  3. Close the browser window when finished to save and generate the adapter.\n")
 
     cmd = [
         sys.executable, "-m", "playwright", "codegen",
         "--target", "python-async",
+        "--save-storage", str(state),
         "-o", str(out),
     ]
     if Path("/Applications/Google Chrome.app").exists():
