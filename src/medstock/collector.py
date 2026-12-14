@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from playwright.async_api import Browser, Route, async_playwright
 
 from medstock.config import AUTH_DIR
-from medstock.search_utils import build_search_tiers
+from medstock.search_utils import build_search_tiers, is_relevant
 from medstock.suppliers import ADAPTERS
 
 # Path segments associated with state-mutating e-commerce actions; blocked unconditionally.
@@ -69,9 +69,13 @@ async def _looks_like_login(page) -> bool:
     if any(h in url for h in LOGIN_HINTS):
         return True
     try:
-        return await page.locator("input[type=password]:visible").count() > 0
+        if await page.locator("input[type=password]:visible").count() > 0:
+            return True
+        if await page.locator("form input[type=password]").count() > 0:
+            return True
     except Exception:
         return False
+    return False
 
 
 async def _run_one(
@@ -104,7 +108,9 @@ async def _run_one(
         tried: list[str] = []
         for tier_query in tiers:
             tried.append(tier_query)
-            found = await adapter.search(page, tier_query)
+            raw_found = await adapter.search(page, tier_query)
+            # Filter out unrelated default-catalog rows returned by portals on zero-hit queries.
+            found = [raw for raw in raw_found if is_relevant(medicine_name, raw.splitlines()[0] if raw else "", raw)]
             if found:
                 items.extend(found)
                 matched_items.extend((raw, tier_query) for raw in found)

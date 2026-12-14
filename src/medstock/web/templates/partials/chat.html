@@ -4,11 +4,16 @@
     <div class="max-w-[85%] rounded-[12px] bg-ink text-on-primary px-3.5 py-2 text-[14px]">{{ question }}</div>
   </div>
 
-  <div class="rounded-[12px] border border-line bg-surface p-4 text-[14px] leading-[1.6] text-ink whitespace-pre-wrap t-surface">{{ answer }}</div>
+  <div class="md-prose rounded-[12px] border border-line bg-surface p-4 text-[14px] leading-[1.65] text-ink whitespace-pre-wrap t-surface"
+       data-markdown x-init="window.renderMarkdown && window.renderMarkdown($el)">{{ answer }}</div>
 
-  <div class="flex items-center gap-2 px-1 text-[11px] text-muted">
+  <div class="flex flex-wrap items-center gap-2 px-1 text-[11px] text-muted">
     <span class="h-1.5 w-1.5 rounded-full {% if llm_ok %}bg-success{% else %}bg-warn{% endif %}"></span>
     <span class="font-mono">{{ model_used }}</span>
+    {% if snapshot_query %}
+      <span>·</span>
+      <span class="truncate max-w-[260px]">{{ snapshot_query }} ({{ snapshot_count }})</span>
+    {% endif %}
     <span>·</span>
     <span class="font-mono">{{ '%.1f'|format(duration_ms / 1000) }}s</span>
     <span>·</span>

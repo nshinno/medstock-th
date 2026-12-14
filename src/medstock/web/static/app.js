@@ -1,5 +1,5 @@
 /**
- * Client-side scroll controller for the MedStock workspace stream.
+ * Client-side scroll controller and Assistant Markdown renderer.
  * Binds Lenis smooth scrolling to the central viewport while preserving native
  * scrolling in auxiliary panes marked with `data-lenis-prevent`.
  */
@@ -20,9 +20,34 @@ if (stream && content && typeof Lenis !== "undefined") {
   requestAnimationFrame(raf);
 }
 
-// Automatically scroll the stream to the latest response after HTMX appends a chat turn.
+/** Render sanitized GitHub-Flavored Markdown (tables, headings, lists) in an Assistant reply. */
+window.renderMarkdown = function renderMarkdown(el) {
+  if (!el || el.dataset.mdRendered) return;
+  if (typeof marked === "undefined" || typeof DOMPurify === "undefined") return;
+  marked.setOptions({ gfm: true, breaks: true });
+  const raw = el.textContent || "";
+  el.innerHTML = DOMPurify.sanitize(marked.parse(raw));
+  el.classList.remove("whitespace-pre-wrap");
+  el.querySelectorAll("table").forEach((tbl) => {
+    const wrap = document.createElement("div");
+    wrap.className = "md-table-wrap";
+    wrap.setAttribute("data-lenis-prevent", "");
+    tbl.parentNode.insertBefore(wrap, tbl);
+    wrap.appendChild(tbl);
+  });
+  el.dataset.mdRendered = "1";
+};
+
+function renderAllMarkdown(root) {
+  (root || document).querySelectorAll("[data-markdown]:not([data-md-rendered])").forEach(window.renderMarkdown);
+}
+
+renderAllMarkdown(document);
+
 document.body.addEventListener("htmx:afterSwap", (e) => {
-  if (e.target && e.target.id === "chat-log" && stream) {
-    stream.scrollTo({ top: stream.scrollHeight, behavior: "smooth" });
+  renderAllMarkdown(e.target);
+  if (e.target && e.target.id === "chat-log") {
+    const s = document.getElementById("center-stream");
+    if (s) s.scrollTo({ top: s.scrollHeight, behavior: "smooth" });
   }
 });

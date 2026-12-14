@@ -67,7 +67,9 @@ def parse_listing(raw: str) -> dict:
                 code = ln
                 break
 
-    price = _match_first(PRICE_RE, raw).replace("\u00a0", " ")
+    raw_price = _match_first(PRICE_RE, raw).replace("\u00a0", " ")
+    price_num = _parse_price_num(raw_price)
+    price = f"{price_num:,.2f} ฿" if price_num is not None else "-"
     unit = _match_first(UNIT_RE, raw)
     expiry = _match_first(EXPIRY_RE, raw)
     lot = _match_first(LOT_RE, raw)
@@ -83,7 +85,7 @@ def parse_listing(raw: str) -> dict:
         "brand": brand,
         "stock": stock,
         "price": price,
-        "price_num": _parse_price_num(price),
+        "price_num": price_num,
         "unit": unit,
         "expiry": expiry,
         "expiry_key": _parse_expiry_key(expiry),

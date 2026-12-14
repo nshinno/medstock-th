@@ -1,0 +1,70 @@
+{% if suppliers %}
+  {% for s in suppliers %}
+  {% if s.state == 'signing_in' %}
+  <li class="rounded-[8px] border border-accent/40 bg-surface p-2.5 space-y-2 text-[12px] animate-enter">
+    <div class="flex items-center justify-between gap-2">
+      <span class="flex items-center gap-2 min-w-0">
+        <span class="h-1.5 w-1.5 rounded-full bg-accent animate-pulse shrink-0"></span>
+        <span class="truncate font-medium text-ink">{{ s.name }}</span>
+      </span>
+      <span class="shrink-0 font-mono text-[10px] text-accent">{{ t.signing_in }}</span>
+    </div>
+    <p class="text-[11px] leading-snug text-muted">{{ t.login_step_hint }}</p>
+    <div class="flex items-center gap-1.5">
+      <button type="button"
+              hx-post="/api/suppliers/{{ s.id }}/login/save"
+              hx-target="#supplier-rail"
+              hx-swap="innerHTML"
+              class="flex-1 h-7 px-2.5 rounded-[5px] bg-ink text-on-primary text-[11px] font-medium hover:opacity-90 t-surface cursor-pointer">
+        {{ t.save_login }}
+      </button>
+      <button type="button"
+              hx-post="/api/suppliers/{{ s.id }}/login/cancel"
+              hx-target="#supplier-rail"
+              hx-swap="innerHTML"
+              class="h-7 px-2 rounded-[5px] border border-line bg-canvas text-[11px] text-muted hover:text-ink hover:border-line-strong t-surface cursor-pointer">
+        {{ t.cancel_login }}
+      </button>
+    </div>
+  </li>
+  {% else %}
+  <li class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-[6px] text-[12px]">
+    <span class="flex items-center gap-2 min-w-0">
+      <span class="h-1.5 w-1.5 rounded-full shrink-0
+        {% if s.state == 'ok' %}bg-success
+        {% elif s.state == 'expired' %}bg-warn
+        {% elif s.state == 'error' %}bg-danger
+        {% else %}bg-faint{% endif %}"></span>
+      <span class="truncate font-medium text-ink">{{ s.name }}</span>
+    </span>
+    {% if s.state == 'ok' %}
+    <span class="shrink-0 rounded-[4px] border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] leading-none text-body">
+      {{ t.ready }}
+    </span>
+    {% else %}
+    <button type="button"
+            hx-post="/api/suppliers/{{ s.id }}/login"
+            hx-target="#supplier-rail"
+            hx-swap="innerHTML"
+            hx-disabled-elt="this"
+            hx-on::after-request="Alpine.$data(document.getElementById('app-shell')).notify('{{ t.toast_login_opened }}')"
+            title="{% if s.state == 'expired' %}{{ t.shop_expired }}{% elif s.state == 'error' %}{{ t.shop_error }}{% else %}{{ t.no_auth }}{% endif %}"
+            class="shrink-0 rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] leading-none t-surface cursor-pointer disabled:opacity-50
+              {% if s.state == 'expired' %}border-warn/50 bg-warn/10 text-warn hover:bg-warn/20
+              {% elif s.state == 'error' %}border-danger/50 bg-danger/10 text-danger hover:bg-danger/20
+              {% else %}border-line bg-surface text-muted hover:border-line-strong hover:text-ink{% endif %}">
+      {% if s.state == 'expired' %}{{ t.re_login }}
+      {% elif s.state == 'error' %}{{ t.re_login }}
+      {% else %}{{ t.sign_in }}{% endif %}
+    </button>
+    {% endif %}
+  </li>
+  {% endif %}
+  {% endfor %}
+{% else %}
+  <li class="px-2 py-1.5 text-[12px] text-muted">{{ t.no_suppliers }}</li>
+{% endif %}
+
+{% if oob_count %}
+<span id="supplier-count" hx-swap-oob="true" class="font-mono text-[11px] text-muted">{{ suppliers|selectattr('state', 'equalto', 'ok')|list|length }}/{{ suppliers|length }}</span>
+{% endif %}

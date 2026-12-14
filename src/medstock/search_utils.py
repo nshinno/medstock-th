@@ -104,6 +104,31 @@ def _extract_sig_tokens(text: str) -> list[str]:
     return [t for t in tokens if len(t) >= 2 and t not in STOP_WORDS]
 
 
+def is_relevant(raw_query: str, raw_item: str, full_raw: str = "") -> bool:
+    """Return True if the listing actually mentions the core brand/drug stem of ``raw_query``.
+
+    Guards against portals (such as Forte 2022 Korat) that return their unfiltered default
+    catalog when a search term has zero hits.
+    """
+    tiers = build_search_tiers(raw_query)
+    if not tiers:
+        return True
+    # Core stem is the shortest/last tier (e.g. 'zam-buk' -> 'zam', 'betnovate-n' -> 'betnovate').
+    core = tiers[-1].lower()
+    # Also include the first full token before any hyphen split (e.g. 'zam-buk').
+    first_word = tiers[0].split()[0].strip(".,;:").lower()
+    hay = f"{raw_item} {full_raw}".lower()
+    hay_compact = re.sub(r"[^a-z0-9\u0e00-\u0e7f]+", "", hay)
+    core_compact = re.sub(r"[^a-z0-9\u0e00-\u0e7f]+", "", core)
+    first_compact = re.sub(r"[^a-z0-9\u0e00-\u0e7f]+", "", first_word)
+
+    if len(core_compact) >= 3 and core_compact in hay_compact:
+        return True
+    if len(first_compact) >= 3 and first_compact in hay_compact:
+        return True
+    return False
+
+
 def classify_match(raw_query: str, raw_item: str, full_raw: str = "") -> str:
     """Classify a listing as ``exact_match`` or ``variant_match`` against ``raw_query``.
 

@@ -1,6 +1,7 @@
 {% if history %}
   {% for h in history %}
-  <div class="group flex items-start gap-1 rounded-[6px] hover:bg-subtle t-surface">
+  {% set is_active = snapshot and snapshot.timestamp == h.timestamp and snapshot.query == h.query %}
+  <div class="group flex items-start gap-1 rounded-[6px] border t-surface {% if is_active %}bg-surface border-accent/50{% else %}border-transparent hover:bg-subtle{% endif %}">
     <button type="button"
             data-query="{{ h.query }}"
             @click="fillSearch($el.dataset.query)"
@@ -8,8 +9,13 @@
             hx-target="#results"
             hx-swap="innerHTML"
             class="flex-1 min-w-0 text-left px-2 py-1.5 cursor-pointer">
-      <div class="text-[13px] text-ink truncate">{{ h.query }}</div>
-      <div class="font-mono text-[11px] text-muted flex justify-between gap-2">
+      <div class="flex items-center gap-1.5 text-[13px] truncate {% if is_active %}font-medium text-ink{% else %}text-ink{% endif %}">
+        {% if is_active %}
+          <span class="h-1.5 w-1.5 rounded-full bg-accent shrink-0"></span>
+        {% endif %}
+        <span class="truncate">{{ h.query }}</span>
+      </div>
+      <div class="font-mono text-[11px] flex justify-between gap-2 {% if is_active %}text-body{% else %}text-muted{% endif %}">
         <span class="truncate">{{ h.count }} {{ t.items_suffix }}</span>
         <span class="shrink-0">{{ h.timestamp }}</span>
       </div>

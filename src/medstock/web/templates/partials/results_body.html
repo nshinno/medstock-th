@@ -5,17 +5,34 @@
   {% if warnings %}
   <div class="space-y-2">
     {% for w in warnings %}
-    <div class="flex items-start gap-2.5 rounded-[12px] border border-line bg-surface px-3.5 py-2.5 text-[13px] t-surface">
-      <span class="mt-1.5 h-2 w-2 rounded-full shrink-0
-        {% if w.status == 'AUTH_EXPIRED' %}bg-warn
-        {% elif w.status == 'NO_RESULTS' %}bg-muted
-        {% else %}bg-danger{% endif %}"></span>
-      <div class="min-w-0">
-        <span class="font-medium text-ink">
-          {% if w.status == "AUTH_EXPIRED" %}{{ t.login_expired }} · {% endif %}{{ w.supplier }}
-        </span>
-        <span class="text-body"> — {{ w.message }}</span>
+    <div class="flex items-center justify-between gap-3 rounded-[12px] border border-line bg-surface px-3.5 py-2.5 text-[13px] t-surface">
+      <div class="flex items-start gap-2.5 min-w-0">
+        <span class="mt-1.5 h-2 w-2 rounded-full shrink-0
+          {% if w.status == 'AUTH_EXPIRED' %}bg-warn
+          {% elif w.status == 'NO_RESULTS' %}bg-muted
+          {% else %}bg-danger{% endif %}"></span>
+        <div class="min-w-0">
+          <span class="font-medium text-ink">
+            {% if w.status == "AUTH_EXPIRED" %}{{ t.login_expired }} · {% endif %}{{ w.supplier }}
+          </span>
+          <span class="text-body"> — {{ w.message }}</span>
+        </div>
       </div>
+      {% if w.sid and w.status != 'NO_RESULTS' and not w.resolved %}
+      <button type="button"
+              data-relogin-sid="{{ w.sid }}"
+              hx-post="/api/suppliers/{{ w.sid }}/login"
+              hx-target="#supplier-rail"
+              hx-swap="innerHTML"
+              hx-disabled-elt="this"
+              @click="leftOpen = true; sessionStorage.setItem('ui_left', '1')"
+              hx-on::after-request="Alpine.$data(document.getElementById('app-shell')).notify('{{ t.toast_login_opened }}')"
+              class="shrink-0 h-7 px-2.5 rounded-[6px] border text-[12px] font-medium t-surface cursor-pointer disabled:opacity-50
+                {% if w.status == 'AUTH_EXPIRED' %}border-warn/50 bg-warn/10 text-warn hover:bg-warn/20
+                {% else %}border-line bg-canvas text-ink hover:bg-subtle hover:border-line-strong{% endif %}">
+        {{ t.re_login }}
+      </button>
+      {% endif %}
     </div>
     {% endfor %}
   </div>
@@ -238,7 +255,8 @@
                 </span>
               </td>
               <td class="px-3 py-2.5 text-right font-mono text-[12px] font-medium text-ink whitespace-nowrap" x-text="r.price"></td>
-              <td class="px-3 py-2.5 font-mono text-[12px] text-body whitespace-nowrap" x-text="r.unit_display"></td>
+              <td class="px-3 py-2.5 font-mono text-[12px] whitespace-nowrap"
+                  :class="r.unit_display !== '-' ? 'text-body' : 'text-faint'" x-text="r.unit_display"></td>
               <td class="px-3 py-2.5 font-mono text-[12px] whitespace-nowrap">
                 <div :class="r.expiry !== '-' ? 'text-ink' : 'text-faint'" x-text="r.expiry"></div>
                 <div x-show="r.lot !== '-'" class="text-[11px] text-muted" x-text="`Lot ${r.lot}`"></div>
@@ -283,7 +301,8 @@
                 </span>
               </td>
               <td class="px-3 py-2.5 text-right font-mono text-[12px] font-medium text-ink whitespace-nowrap" x-text="r.price"></td>
-              <td class="px-3 py-2.5 font-mono text-[12px] text-body whitespace-nowrap" x-text="r.unit_display"></td>
+              <td class="px-3 py-2.5 font-mono text-[12px] whitespace-nowrap"
+                  :class="r.unit_display !== '-' ? 'text-body' : 'text-faint'" x-text="r.unit_display"></td>
               <td class="px-3 py-2.5 font-mono text-[12px] whitespace-nowrap">
                 <div :class="r.expiry !== '-' ? 'text-ink' : 'text-faint'" x-text="r.expiry"></div>
                 <div x-show="r.lot !== '-'" class="text-[11px] text-muted" x-text="`Lot ${r.lot}`"></div>

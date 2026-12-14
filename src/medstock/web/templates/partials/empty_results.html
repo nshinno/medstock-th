@@ -3,6 +3,19 @@
   <p class="text-[12px] text-muted mt-1">{{ t.empty_guard }}</p>
 </div>
 
+<!-- Out-of-band update: clear active highlight in Left Rail Recent Searches -->
+<div id="history-rail" hx-swap-oob="true" class="space-y-1">
+  {% include "partials/history.html" %}
+</div>
+
+<!-- Out-of-band update: reset Assistant Active Snapshot Banner -->
+<div id="assistant-context" hx-swap-oob="true" class="flex items-center justify-between gap-3 rounded-[8px] border border-line bg-surface px-3.5 py-2 text-[12px] t-surface">
+  <div class="flex items-center gap-2 text-muted">
+    <span class="h-1.5 w-1.5 rounded-full bg-warn shrink-0"></span>
+    <span>{{ t.no_active_data }}</span>
+  </div>
+</div>
+
 <!-- Out-of-band update: reset Right Summary Panel -->
 <div id="inspector-snapshot" hx-swap-oob="true" class="p-4 border-b border-line space-y-2.5">
   <div class="flex items-center justify-between">

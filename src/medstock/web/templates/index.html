@@ -16,20 +16,20 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
 <style>
   :root {
-    --canvas: #fafafa;
+    --canvas: #f3f4f6;
     --surface: #ffffff;
-    --subtle: #f2f2f2;
-    --ink: #171717;
+    --subtle: #eaedf0;
+    --ink: #111827;
     --on-primary: #ffffff;
-    --body: #4d4d4d;
-    --muted: #8f8f8f;
-    --faint: #a1a1a1;
-    --line: #ebebeb;
-    --line-strong: #d4d4d4;
+    --body: #374151;
+    --muted: #52525b;
+    --faint: #6b7280;
+    --line: #d4d4d8;
+    --line-strong: #a1a1aa;
     --accent: #0070f3;
     --success: #059669;
-    --warn: #f5a623;
-    --danger: #ee0000;
+    --warn: #d97706;
+    --danger: #dc2626;
     --ease: cubic-bezier(0.16, 1, 0.3, 1);
     color-scheme: light;
   }
@@ -85,12 +85,16 @@
   };
 </script>
 <link rel="stylesheet" href="/static/vendor/lenis.css">
-<link rel="stylesheet" href="/static/style.css?v=7">
+<link rel="stylesheet" href="/static/style.css?v=9">
 <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
 </head>
 <body class="h-screen overflow-hidden bg-canvas text-ink t-surface">
 <div id="app-shell" class="h-screen overflow-hidden flex flex-col bg-canvas text-ink t-surface"
+      @login-toast.window="notify($event.detail.value || $event.detail)"
+      @supplier-saved.window="document.querySelectorAll('[data-relogin-sid=' + JSON.stringify($event.detail.value || $event.detail) + ']').forEach(el => el.remove())"
       x-data="{
         tab: sessionStorage.getItem('ui_tab') || 'search',
         leftOpen: sessionStorage.getItem('ui_left') !== '0',
@@ -296,22 +300,10 @@
     <div class="p-3 border-b border-line">
       <div class="flex items-center justify-between mb-2">
         <span class="font-mono text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ t.suppliers }}</span>
-        <span class="font-mono text-[11px] text-faint">{{ suppliers|length }}</span>
+        <span id="supplier-count" class="font-mono text-[11px] text-muted">{{ suppliers|selectattr('state', 'equalto', 'ok')|list|length }}/{{ suppliers|length }}</span>
       </div>
       <ul id="supplier-rail" class="space-y-0.5">
-        {% if suppliers %}
-          {% for s in suppliers %}
-          <li class="flex items-center justify-between px-2 py-1.5 rounded-[6px] text-[13px]">
-            <span class="flex items-center gap-2 truncate">
-              <span class="h-1.5 w-1.5 rounded-full shrink-0 {% if s.logged_in %}bg-success{% else %}bg-faint{% endif %}"></span>
-              <span class="truncate text-ink">{{ s.name }}</span>
-            </span>
-            <span class="font-mono text-[11px] text-muted shrink-0">{{ t.ready if s.logged_in else t.no_auth }}</span>
-          </li>
-          {% endfor %}
-        {% else %}
-          <li class="px-2 py-1.5 text-[12px] text-muted">{{ t.no_suppliers }}</li>
-        {% endif %}
+        {% include "partials/suppliers_rail.html" %}
       </ul>
     </div>
 
@@ -517,6 +509,23 @@
             </button>
           </div>
 
+          <!-- Active Snapshot Banner: shows clearly which search data the AI is reading -->
+          <div id="assistant-context" class="flex items-center justify-between gap-3 rounded-[8px] border border-line bg-surface px-3.5 py-2 text-[12px] t-surface">
+            {% if snapshot.query %}
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="h-1.5 w-1.5 rounded-full bg-success shrink-0"></span>
+                <span class="text-muted shrink-0">{{ t.reading_snapshot }}</span>
+                <span class="font-medium text-ink truncate">{{ snapshot.query }}</span>
+              </div>
+              <span class="font-mono text-[11px] text-muted shrink-0">{{ snapshot.rows|length }} {{ t.items_suffix }} · {{ snapshot.timestamp }}</span>
+            {% else %}
+              <div class="flex items-center gap-2 text-muted">
+                <span class="h-1.5 w-1.5 rounded-full bg-warn shrink-0"></span>
+                <span>{{ t.no_active_data }}</span>
+              </div>
+            {% endif %}
+          </div>
+
           <div id="chat-log" class="space-y-4">
             <div class="rounded-[12px] border border-line bg-surface p-4 text-[14px] text-body t-surface">
               {{ t.assistant_ready }}
@@ -697,6 +706,6 @@
   window.__INITIAL_ITEMS__ = {{ (snapshot.query.split(', ') if snapshot.query else [])|map('trim')|select|list|tojson }}.map(name => ({ name, suggestions: [], activeIdx: -1, open: false }));
 </script>
 <script src="/static/vendor/lenis.min.js"></script>
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=2"></script>
 </body>
 </html>

@@ -17,9 +17,10 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from playwright.async_api import async_playwright
 
 from medstock import catalog, collector, llm
-from medstock.config import OLLAMA_MODEL, OLLAMA_URL, ROOT, SUPPLIERS, login_file
+from medstock.config import AUTH_DIR, OLLAMA_MODEL, OLLAMA_URL, ROOT, SUPPLIERS, login_file, supplier_id
 from medstock.parsing import parse_listing
 from medstock.search_utils import classify_match, dedup_key
 from medstock.suppliers import ADAPTERS
@@ -74,10 +75,37 @@ def _save_history() -> None:
 
 
 HISTORY: list[dict] = _load_history()
+# Tracks live runtime health per supplier_id ('ok' | 'expired' | 'error') from recent searches.
+SUPPLIER_STATE: dict[str, str] = {}
+# Holds active manual Playwright login windows opened from the UI keyed by supplier_id.
+LOGIN_SESSIONS: dict[str, dict] = {}
 
 AUTH_EXPIRED_MESSAGE = (
-    "Your login has expired. Run scripts/login_setup.py and sign in again."
+    "Your login session has expired. Click Sign in again to reconnect."
 )
+
+
+def _find_supplier(sid: str) -> tuple[str, str] | None:
+    """Resolve a snake_case supplier_id back to its (display_name, login_url) tuple."""
+    for name, url in SUPPLIERS.items():
+        if supplier_id(name) == sid:
+            return name, url
+    return None
+
+
+async def _close_login_session(sid: str) -> None:
+    """Safely close and clean up an active manual login browser session."""
+    sess = LOGIN_SESSIONS.pop(sid, None)
+    if not sess:
+        return
+    try:
+        await sess["browser"].close()
+    except Exception:
+        pass
+    try:
+        await sess["pw"].stop()
+    except Exception:
+        pass
 
 
 def _nice(sid: str) -> str:
@@ -86,8 +114,19 @@ def _nice(sid: str) -> str:
 
 
 def _supplier_statuses() -> list[dict]:
-    """Report authentication readiness for each supplier defined in configuration."""
-    return [{"name": name, "logged_in": login_file(name).exists()} for name in SUPPLIERS]
+    """Report authentication and live runtime health for each configured supplier."""
+    statuses = []
+    for name in SUPPLIERS:
+        sid = supplier_id(name)
+        has_auth = login_file(name).exists()
+        if sid in LOGIN_SESSIONS:
+            state = "signing_in"
+        elif not has_auth:
+            state = "no_auth"
+        else:
+            state = SUPPLIER_STATE.get(sid, "ok")
+        statuses.append({"id": sid, "name": name, "logged_in": has_auth and state == "ok", "state": state})
+    return statuses
 
 
 async def _collect(
@@ -111,6 +150,7 @@ async def _collect(
         label = _nice(r.supplier)
         target = f"{medicine_name} · {label}"
         if r.status == collector.OK:
+            SUPPLIER_STATE[r.supplier] = "ok"
             pairs = r.matched_items or [(raw, medicine_name) for raw in r.items]
             added = 0
             for raw, matched_q in pairs:
@@ -139,12 +179,23 @@ async def _collect(
                 "raw": "\n---\n".join(r.items) if r.items else "(empty result set)",
             })
         else:
+            SUPPLIER_STATE[r.supplier] = "expired" if r.status == collector.AUTH_EXPIRED else "error"
             msg = AUTH_EXPIRED_MESSAGE if r.status == collector.AUTH_EXPIRED else r.message
-            warnings.append({"supplier": f"{label} ({medicine_name})", "status": r.status, "message": msg})
+            warnings.append({"sid": r.supplier, "supplier": f"{label} ({medicine_name})", "status": r.status, "message": msg})
             traces.append({
                 "tool": "collector.search", "target": target, "status": r.status,
                 "summary": r.status.lower().replace("_", " "), "raw": msg,
             })
+
+    # When Extended search is OFF, hide variant rows per supplier whenever that supplier has exact matches.
+    if not extended_search:
+        suppliers_with_exact = {
+            row["supplier"] for row in rows if row.get("match_type") == "exact_match"
+        }
+        rows = [
+            row for row in rows
+            if row.get("match_type") == "exact_match" or row["supplier"] not in suppliers_with_exact
+        ]
     return rows, warnings, traces
 
 
@@ -231,6 +282,7 @@ async def search(
     return templates.TemplateResponse(request, "partials/results.html", {
         "lang": lang,
         "t": t,
+        "suppliers": _supplier_statuses(),
         "groups": _localize_groups(groups, lang, t),
         "rows": rows,
         "warnings": warnings,
@@ -262,6 +314,7 @@ def load_history_item(request: Request, index: int):
         return templates.TemplateResponse(request, "partials/results.html", {
             "lang": lang,
             "t": t,
+            "suppliers": _supplier_statuses(),
             "groups": _localize_groups(groups, lang, t),
             "rows": rows,
             "warnings": SNAPSHOT["warnings"],
@@ -288,7 +341,11 @@ def new_session(request: Request):
         query=None, rows=[], groups=[], warnings=[], traces=[],
         duration_ms=0, timestamp=None,
     )
-    return templates.TemplateResponse(request, "partials/empty_results.html", {"t": t})
+    return templates.TemplateResponse(request, "partials/empty_results.html", {
+        "t": t,
+        "history": HISTORY,
+        "snapshot": SNAPSHOT,
+    })
 
 
 @app.delete("/api/history", response_class=HTMLResponse)
@@ -297,7 +354,9 @@ def clear_history(request: Request):
     _, t = get_t(request)
     HISTORY.clear()
     _save_history()
-    return templates.TemplateResponse(request, "partials/history.html", {"history": HISTORY, "t": t})
+    return templates.TemplateResponse(request, "partials/history.html", {
+        "history": HISTORY, "snapshot": SNAPSHOT, "t": t,
+    })
 
 
 @app.delete("/api/history/{index}", response_class=HTMLResponse)
@@ -307,7 +366,79 @@ def delete_history_item(request: Request, index: int):
     if 0 <= index < len(HISTORY):
         HISTORY.pop(index)
         _save_history()
-    return templates.TemplateResponse(request, "partials/history.html", {"history": HISTORY, "t": t})
+    return templates.TemplateResponse(request, "partials/history.html", {
+        "history": HISTORY, "snapshot": SNAPSHOT, "t": t,
+    })
+
+
+@app.post("/api/suppliers/{sid}/login", response_class=HTMLResponse)
+async def start_supplier_login(request: Request, sid: str):
+    """Launch a visible browser window so the user can sign in to a supplier manually."""
+    _, t = get_t(request)
+    info = _find_supplier(sid)
+    if info:
+        name, url = info
+        await _close_login_session(sid)
+        pw = await async_playwright().start()
+        try:
+            try:
+                browser = await pw.chromium.launch(channel="chrome", headless=False)
+            except Exception:
+                browser = await pw.chromium.launch(headless=False)
+            context = await browser.new_context()
+            page = await context.new_page()
+            LOGIN_SESSIONS[sid] = {"pw": pw, "browser": browser, "context": context, "name": name}
+            try:
+                await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+            except Exception:
+                pass
+        except Exception:
+            await _close_login_session(sid)
+            try:
+                await pw.stop()
+            except Exception:
+                pass
+    return templates.TemplateResponse(request, "partials/suppliers_rail.html", {
+        "suppliers": _supplier_statuses(), "t": t, "oob_count": True,
+    })
+
+
+@app.post("/api/suppliers/{sid}/login/save", response_class=HTMLResponse)
+async def save_supplier_login(request: Request, sid: str):
+    """Persist storage state from the open manual login window and mark the supplier active."""
+    _, t = get_t(request)
+    sess = LOGIN_SESSIONS.get(sid)
+    saved = False
+    if sess:
+        try:
+            AUTH_DIR.mkdir(exist_ok=True)
+            await sess["context"].storage_state(path=str(login_file(sess["name"])))
+            SUPPLIER_STATE[sid] = "ok"
+            for w in SNAPSHOT.get("warnings", []):
+                if w.get("sid") == sid:
+                    w["resolved"] = True
+            saved = True
+        except Exception:
+            saved = False
+        await _close_login_session(sid)
+    res = templates.TemplateResponse(request, "partials/suppliers_rail.html", {
+        "suppliers": _supplier_statuses(), "t": t, "oob_count": True,
+    })
+    triggers: dict[str, str] = {"login-toast": t["toast_login_saved"] if saved else t["toast_login_failed"]}
+    if saved:
+        triggers["supplier-saved"] = sid
+    res.headers["HX-Trigger"] = json.dumps(triggers)
+    return res
+
+
+@app.post("/api/suppliers/{sid}/login/cancel", response_class=HTMLResponse)
+async def cancel_supplier_login(request: Request, sid: str):
+    """Close an open manual login browser window without overwriting saved credentials."""
+    _, t = get_t(request)
+    await _close_login_session(sid)
+    return templates.TemplateResponse(request, "partials/suppliers_rail.html", {
+        "suppliers": _supplier_statuses(), "t": t, "oob_count": True,
+    })
 
 
 @app.get("/api/models", response_class=HTMLResponse)
