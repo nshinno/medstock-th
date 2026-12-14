@@ -6,23 +6,29 @@ to an empty catalog when no local spreadsheet is present.
 """
 import difflib
 import re
+import sqlite3
 import zipfile
 import xml.etree.ElementTree as ET
 from functools import lru_cache
 from pathlib import Path
 
-from medstock.config import ROOT
+from medstock.config import CACHE_DIR, CATALOG_DIR, DATA_DIR, ROOT
+
+TMT_INDEX_DB = CACHE_DIR / "tmt_index.db"
+_TMT_CONN: sqlite3.Connection | None = None
 
 NS = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 CELL_COL_RE = re.compile(r"^([A-Z]+)")
 
 
 def _find_stock_sheet() -> Path | None:
-    """Locate the local stock spreadsheet in repository root or data/."""
-    for candidate in (ROOT / "StockBal_MinMax.xlsx", ROOT / "data" / "StockBal_MinMax.xlsx"):
+    """Locate the local stock spreadsheet in data/catalog/, data/, or repository root."""
+    search_dirs = (CATALOG_DIR, DATA_DIR, ROOT)
+    for folder in search_dirs:
+        candidate = folder / "StockBal_MinMax.xlsx"
         if candidate.exists():
             return candidate
-    for folder in (ROOT, ROOT / "data"):
+    for folder in search_dirs:
         if folder.exists():
             matches = sorted(folder.glob("StockBal*.xlsx"))
             if matches:
@@ -90,50 +96,192 @@ def load_catalog() -> list[str]:
     return items
 
 
-def suggest(query: str, limit: int = 8) -> list[str]:
-    """Return prefix, substring, and fuzzy typo-corrected matches from the local catalog."""
+def _tmt_conn() -> sqlite3.Connection | None:
+    """Open a persistent read-only SQLite connection to the TMT/TTMT index when available."""
+    global _TMT_CONN
+    if not TMT_INDEX_DB.exists():
+        return None
+    if _TMT_CONN is None:
+        _TMT_CONN = sqlite3.connect(f"file:{TMT_INDEX_DB}?mode=ro", uri=True, check_same_thread=False)
+        _TMT_CONN.row_factory = sqlite3.Row
+    return _TMT_CONN
+
+
+def _word_start_match(q: str, text: str) -> bool:
+    """Return True if ``q`` starts any word in ``text`` (avoids matching 'am' inside 'CREAM')."""
+    return bool(re.search(rf"(?:^|[\s\-/(]){re.escape(q)}", text))
+
+
+def _query_tmt(q: str, limit: int, exclude_lower: set[str], mode: str = "all") -> list[dict[str, str]]:
+    """Fast lookup against SQLite TMT/TTMT index (name & generic only — never manufacturer noise)."""
+    conn = _tmt_conn()
+    if conn is None or len(q) < 2:
+        return []
+
+    out: list[dict[str, str]] = []
+    seen = set(exclude_lower)
+
+    def _push(row) -> None:
+        name = row["name"]
+        key = name.lower()
+        if key in seen or len(out) >= limit:
+            return
+        seen.add(key)
+        parts = [p for p in (row["generic"], row["manufacturer"]) if p and p != "Generic (VTM)"]
+        subtitle = " · ".join(parts[:2]) if parts else (row["generic"] or "")
+        out.append({"name": name, "subtitle": subtitle, "source": row["source"]})
+
+    # 1. Exact prefix match on name_lower (uses B-tree index, < 1 ms)
+    if mode in ("prefix", "all"):
+        cur = conn.execute(
+            """
+            SELECT name, generic, manufacturer, source FROM terms
+            WHERE name_lower >= ? AND name_lower < ?
+            ORDER BY CASE source WHEN 'tmt' THEN 0 WHEN 'vtm' THEN 1 ELSE 2 END, LENGTH(name) ASC
+            LIMIT ?
+            """,
+            (q, q + "\uffff", limit * 2),
+        )
+        for r in cur.fetchall():
+            _push(r)
+        if mode == "prefix":
+            return out
+
+    # 2. FTS5 word-start match across name & generic ONLY (never manufacturer)
+    if len(out) < limit:
+        tokens = [t for t in re.findall(r"[a-z0-9\u0e00-\u0e7f]+", q) if len(t) >= 2]
+        if tokens:
+            fts_q = " ".join(f'{{name generic}} : "{t}"*' for t in tokens[:4])
+            try:
+                cur = conn.execute(
+                    """
+                    SELECT t.name, t.generic, t.manufacturer, t.source
+                    FROM terms_fts f JOIN terms t ON t.id = f.rowid
+                    WHERE terms_fts MATCH ?
+                    ORDER BY CASE t.source WHEN 'tmt' THEN 0 WHEN 'vtm' THEN 1 ELSE 2 END, LENGTH(t.name) ASC
+                    LIMIT ?
+                    """,
+                    (fts_q, limit * 2),
+                )
+                for r in cur.fetchall():
+                    _push(r)
+            except sqlite3.OperationalError:
+                pass
+
+    # 3. Bucketed fuzzy typo correction (same 2-char prefix or same first char + similar length)
+    if len(out) < limit and len(q) >= 3:
+        first_tok = q.split()[0]
+        prefix2 = first_tok[:2]
+        prefix1 = first_tok[:1]
+        cur = conn.execute(
+            """
+            SELECT name, first_token, generic, manufacturer, source FROM terms
+            WHERE (first_token >= ? AND first_token < ?)
+               OR (first_token >= ? AND first_token < ? AND ABS(LENGTH(first_token) - ?) <= 2)
+            LIMIT 1200
+            """,
+            (prefix2, prefix2 + "\uffff", prefix1, prefix1 + "\uffff", len(first_tok)),
+        )
+        scored: list[tuple[float, sqlite3.Row]] = []
+        for r in cur.fetchall():
+            if r["name"].lower() in seen:
+                continue
+            ft = r["first_token"]
+            ratio = max(
+                difflib.SequenceMatcher(None, first_tok, ft).ratio(),
+                difflib.SequenceMatcher(None, q, r["name"].lower()[: len(q) + 4]).ratio(),
+            )
+            if ratio >= 0.72:
+                scored.append((ratio, r))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        for _, r in scored:
+            _push(r)
+
+    return out
+
+
+def suggest_rich(query: str, limit: int = 8) -> list[dict[str, str]]:
+    """Return accurately ranked suggestions blending personal catalog and official THIS (TMT/TTMT)."""
     q = query.strip().lower()
     if not q:
         return []
+
+    results: list[dict[str, str]] = []
+    seen_lower: set[str] = set()
+
+    def _add_catalog(item: str) -> None:
+        key = item.lower()
+        if key not in seen_lower and len(results) < limit:
+            seen_lower.add(key)
+            results.append({"name": item, "subtitle": "", "source": "catalog"})
+
+    def _add_tmt(items: list[dict[str, str]]) -> None:
+        for it in items:
+            key = it["name"].lower()
+            if key not in seen_lower and len(results) < limit:
+                seen_lower.add(key)
+                results.append(it)
+
     catalog = load_catalog()
-    if not catalog:
-        return []
 
-    results: list[str] = []
-    seen: set[str] = set()
-
-    def _add(item: str) -> None:
-        if item not in seen and len(results) < limit:
-            seen.add(item)
-            results.append(item)
-
-    # 1. Prefix matches
+    # Stage 1: Exact prefix matches — My List first, then official TMT/TTMT
     for item in catalog:
         if item.lower().startswith(q):
-            _add(item)
+            _add_catalog(item)
+    if len(results) < limit:
+        _add_tmt(_query_tmt(q, limit - len(results), seen_lower, mode="prefix"))
 
-    # 2. Substring matches
+    # Stage 2: Word-start matches (e.g. "para" inside "RAMOL PARACETAMOL", never "am" inside "CREAM")
     if len(results) < limit:
         for item in catalog:
-            if q in item.lower():
-                _add(item)
+            if _word_start_match(q, item.lower()):
+                _add_catalog(item)
 
-    # 3. Fuzzy autocorrect against full names and leading tokens (for typos like 'amlopin')
-    if len(results) < limit and len(q) >= 2:
+    # Stage 3: Fuzzy typo matches on My List (e.g. "ame" / "ameltz" -> "AMMELTZ", "oxynos" -> "OXYNOSE")
+    if len(results) < limit and len(q) >= 3:
         scored: list[tuple[float, str]] = []
         for item in catalog:
-            if item in seen:
+            if item.lower() in seen_lower:
                 continue
             low = item.lower()
             first_tok = low.split()[0] if low.split() else low
             ratio = max(
                 difflib.SequenceMatcher(None, q, first_tok).ratio(),
-                difflib.SequenceMatcher(None, q, low[: len(q) + 4]).ratio(),
+                difflib.SequenceMatcher(None, q, first_tok[: len(q) + 2]).ratio(),
             )
-            if ratio >= 0.58:
+            if ratio >= 0.68:
                 scored.append((ratio, item))
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        for _, item in scored:
-            _add(item)
+        for _, item in scored[:2]:
+            _add_catalog(item)
+
+    # Stage 4: Remaining slots from official THIS (TMT/TTMT) FTS5 + fuzzy (local SQLite or Supabase)
+    if len(results) < limit:
+        remaining = limit - len(results)
+        tmt_hits = _query_tmt(q, remaining, seen_lower, mode="all")
+        if not tmt_hits and _tmt_conn() is None:
+            try:
+                from medstock import db
+                tmt_hits = db.search_this_terminology(q, limit=remaining, exclude_lower=seen_lower)
+            except Exception:
+                tmt_hits = []
+        _add_tmt(tmt_hits)
 
     return results
+
+
+def suggest(query: str, limit: int = 8) -> list[str]:
+    """Return plain suggestion strings (backward-compatible wrapper around suggest_rich)."""
+    return [r["name"] for r in suggest_rich(query, limit=limit)]
+
+
+def did_you_mean(query: str, limit: int = 4) -> list[str]:
+    """Return high-confidence alternative medicine names when a search returns 0 results."""
+    q_low = query.strip().lower()
+    if len(q_low) < 3:
+        return []
+    return [
+        item["name"]
+        for item in suggest_rich(query, limit=limit + 2)
+        if item["name"].lower() != q_low
+    ][:limit]

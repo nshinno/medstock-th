@@ -5,6 +5,7 @@ aborts all non-GET HTTP methods and any request whose URL path matches transacti
 substrings, preventing unintended state mutations (e.g., cart or order submission).
 """
 import asyncio
+import random
 from dataclasses import dataclass, field
 
 from playwright.async_api import Browser, Route, async_playwright
@@ -125,6 +126,101 @@ async def _run_one(
             return SupplierResult(supplier_id, AUTH_EXPIRED, message=LOGIN_EXPIRED_MESSAGE)
         return SupplierResult(supplier_id, ERROR,
                               message=f"Could not read this supplier's results ({type(e).__name__}).")
+    finally:
+        await context.close()
+
+
+async def _check_one(browser: Browser, supplier_id: str) -> SupplierResult:
+    """Verify whether a supplier's saved session is still authenticated without scraping."""
+    state = AUTH_DIR / f"{supplier_id}.json"
+    adapter = ADAPTERS.get(supplier_id)
+    if adapter is None:
+        return SupplierResult(supplier_id, ERROR, message="No adapter configured.")
+    if not state.exists():
+        return SupplierResult(supplier_id, NOT_SET_UP, message="Not logged in yet.")
+    context = await browser.new_context(storage_state=str(state))
+    page = None
+    try:
+        await context.route("**/*", _safety_blocker)
+        page = await context.new_page()
+        page.set_default_timeout(15_000)
+        await page.goto(adapter.START_URL, wait_until="domcontentloaded")
+        await page.wait_for_timeout(800)
+        if await _looks_like_login(page):
+            return SupplierResult(supplier_id, AUTH_EXPIRED, message=LOGIN_EXPIRED_MESSAGE)
+        return SupplierResult(supplier_id, OK, message="Active")
+    except Exception as e:
+        if page is not None and await _looks_like_login(page):
+            return SupplierResult(supplier_id, AUTH_EXPIRED, message=LOGIN_EXPIRED_MESSAGE)
+        return SupplierResult(supplier_id, ERROR, message=f"Connection error ({type(e).__name__}).")
+    finally:
+        await context.close()
+
+
+async def preflight_check(supplier_ids: list[str] | None = None) -> list[SupplierResult]:
+    """Concurrently verify authentication status across all target suppliers."""
+    ids = supplier_ids or list(ADAPTERS)
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        try:
+            return list(await asyncio.gather(*[_check_one(browser, s) for s in ids]))
+        finally:
+            await browser.close()
+
+
+async def sync_supplier_batch(
+    browser: Browser,
+    supplier_id: str,
+    queries: list[str],
+    delay_s: float = 0.8,
+    delay_jitter: float = 0.8,
+    on_progress=None,
+) -> tuple[str, list[tuple[str, str]], str]:
+    """Batch-scrape ``queries`` for one supplier reusing a single read-only browser context."""
+    state = AUTH_DIR / f"{supplier_id}.json"
+    adapter = ADAPTERS.get(supplier_id)
+    if adapter is None:
+        return ERROR, [], "No adapter configured."
+    if not state.exists():
+        return NOT_SET_UP, [], "Not logged in yet."
+
+    context = await browser.new_context(storage_state=str(state))
+    page = None
+    collected: list[tuple[str, str]] = []
+    try:
+        await context.route("**/*", _safety_blocker)
+        page = await context.new_page()
+        page.set_default_timeout(15_000)
+        await page.goto(adapter.START_URL, wait_until="domcontentloaded")
+        if await _looks_like_login(page):
+            return AUTH_EXPIRED, [], LOGIN_EXPIRED_MESSAGE
+
+        total = len(queries)
+        for idx, query in enumerate(queries, 1):
+            tiers = build_search_tiers(query) or [query]
+            for tier_query in tiers:
+                try:
+                    raw_found = await adapter.search(page, tier_query)
+                except Exception:
+                    if await _looks_like_login(page):
+                        return AUTH_EXPIRED, [], LOGIN_EXPIRED_MESSAGE
+                    raw_found = []
+                found = [
+                    raw for raw in raw_found
+                    if is_relevant(query, raw.splitlines()[0] if raw else "", raw)
+                ]
+                if found:
+                    collected.extend((raw, query) for raw in found)
+                    break
+            if on_progress:
+                on_progress(idx, total, query, len(collected))
+            if delay_s > 0:
+                await asyncio.sleep(delay_s + random.uniform(0.0, max(0.0, delay_jitter)))
+        return OK, collected, ""
+    except Exception as e:
+        if page is not None and await _looks_like_login(page):
+            return AUTH_EXPIRED, [], LOGIN_EXPIRED_MESSAGE
+        return ERROR, [], f"Sync failed ({type(e).__name__})."
     finally:
         await context.close()
 

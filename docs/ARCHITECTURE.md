@@ -83,22 +83,29 @@ MedStock-TH avoids a separate JavaScript build pipeline by pairing **FastAPI + J
 ## Repository Layout
 
 ```text
+data/                       Local-only datasets & runtime cache (gitignored)
+  raw/                      Original official archives (TMTRF*.zip, MasterTTMT*.zip)
+  reference/                Extracted official Thai terminology datasets (TMT / TTMT)
+  catalog/                  Pharmacy stock sheet (StockBal_MinMax.xlsx)
+  cache/                    Local fallback state (history.json)
 docs/
   SETUP_GUIDE.md            Plain-language installation and setup guide
   ARCHITECTURE.md           System architecture, safety invariants, and pipeline reference
 scripts/
   login_setup.py            Interactive CLI to capture manual supplier sessions (.auth/)
   codegen.py                One-by-one Playwright Codegen + automatic adapter generator
+  sync_catalog.py           Preflight session check + daily Supabase catalog sync
 src/medstock/
-  config.py                 Repository paths, SUPPLIERS registry, and Ollama config
-  collector.py              Headless async Playwright runner + read-only network guard
+  config.py                 Repository paths, SUPPLIERS registry, DB & Ollama config
+  db.py                     PostgreSQL (Supabase) cache & search history persistence
+  collector.py              Headless async Playwright runner, preflight check & read-only guard
   search_utils.py           Tiered fallback generator, relevance filter, dedup & classifier
   parsing.py                Bilingual per-card metadata extractor and price normalizer
   catalog.py                Zero-dependency Excel stock-sheet loader + fuzzy autocomplete
   llm.py                    Async Ollama client grounded in the live snapshot
   suppliers/                Auto-discovered supplier adapters + shared card extractor (_base.py)
   web/
-    app.py                  FastAPI routes (/, /lang, /api/search, /api/suggest, /api/chat, /api/history, /api/models)
+    app.py                  FastAPI routes (/, /lang, /api/search, /api/suggest, /api/suppliers/*, /api/chat, /api/history, /api/models)
     i18n.py                 English / Thai UI strings and unit localization
     templates/              Jinja2 + HTMX + Alpine.js + Tailwind templates
     static/                 Theme CSS, vendored Lenis smooth scroll, client JS

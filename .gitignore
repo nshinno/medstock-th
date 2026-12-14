@@ -12,13 +12,15 @@
 secrets/
 credentials*.json
 
-# Private pharmacy / business data
+# Private pharmacy / business data & official terminology archives
 data/
 *.db
 *.sqlite
 *.sqlite3
 *.csv
+*.xls
 *.xlsx
+*.zip
 
 # Playwright artifacts & recordings
 test-results/

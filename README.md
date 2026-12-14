@@ -9,7 +9,8 @@ A local-first, read-only medicine price and stock comparison platform for indepe
 | Guide | Audience | Contents |
 |---|---|---|
 | [**Setup Guide**](docs/SETUP_GUIDE.md) | Pharmacy owners & first-time users | Plain-language installation from scratch, supplier login setup, and troubleshooting |
-| [**Architecture & Safety**](docs/ARCHITECTURE.md) | Developers & reviewers | System diagram, read-only network guardrails, tiered fallback pipeline, and repository layout |
+| [**Codebase Guide**](docs/CODEBASE_GUIDE.md) | Maintainers & contributors | Visual flowcharts, complete file-by-file reference, and Supabase schema overview |
+| [**Architecture & Safety**](docs/ARCHITECTURE.md) | Developers & reviewers | System diagram, read-only network guardrails, tiered fallback pipeline, and endpoint map |
 
 ---
 

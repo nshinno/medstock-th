@@ -7,6 +7,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 AUTH_DIR = ROOT / ".auth"             # Serialized Playwright storage states (gitignored).
 RECORDINGS_DIR = ROOT / "recordings"  # Raw Playwright codegen transcripts (gitignored).
+DATA_DIR = ROOT / "data"              # Local datasets & runtime cache (gitignored).
+RAW_DATA_DIR = DATA_DIR / "raw"       # Original downloaded archives (.zip).
+REFERENCE_DIR = DATA_DIR / "reference"  # Extracted official datasets (TMT / TTMT).
+CATALOG_DIR = DATA_DIR / "catalog"    # Local pharmacy stock sheets (StockBal*.xlsx).
+CACHE_DIR = DATA_DIR / "cache"        # Local fallback state (history.json).
+
+# Load optional local .env file without requiring third-party dependencies.
+_ENV_FILE = ROOT / ".env"
+if _ENV_FILE.exists():
+    for _line in _ENV_FILE.read_text(encoding="utf-8").splitlines():
+        _line = _line.strip()
+        if _line and not _line.startswith("#") and "=" in _line:
+            _k, _v = _line.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
+
+# Optional PostgreSQL connection string (e.g. Supabase Session Pooler) for cached daily sync.
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
 # Local inference endpoint and default model identifier; overridable via environment variables.
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/")
