@@ -1,0 +1,360 @@
+{# Dedicated Pharmacy Stock & Reorder Management: sortable, unit-filterable, instant zero-jump edits, batch compare. #}
+<div x-data="{
+       rows: [],
+       q: '',
+       filterStatus: 'all',
+       selectedUnits: [],
+       unitMenuOpen: false,
+       selected: [],
+       showAdd: false,
+       sortCol: 'need',
+       sortDir: 'desc',
+       init() {
+         this.rows = JSON.parse(this.$refs.stockData.textContent);
+         this.selectedUnits = [...this.unitOptions];
+       },
+       get unitOptions() {
+         return [...new Set(this.rows.map(r => r.unit || '-'))].sort();
+       },
+       toggleUnit(u) {
+         this.selectedUnits = this.selectedUnits.includes(u)
+           ? this.selectedUnits.filter(x => x !== u)
+           : [...this.selectedUnits, u];
+       },
+       toggleSort(col) {
+         if (this.sortCol === col) {
+           this.sortDir = this.sortDir === 'asc' ? 'desc' : 'asc';
+         } else {
+           this.sortCol = col;
+           this.sortDir = (col === 'need' || col === 'flagged') ? 'desc' : 'asc';
+         }
+       },
+       sortArrow(col) {
+         if (this.sortCol !== col) return '';
+         return this.sortDir === 'asc' ? '↑' : '↓';
+       },
+       get counts() {
+         let out = 0, low = 0, flagged = 0;
+         for (const r of this.rows) {
+           if (r.status === 'out') out++;
+           if (r.status === 'low') low++;
+           if (r.flagged) flagged++;
+         }
+         return { all: this.rows.length, out, low, flagged };
+       },
+       get filtered() {
+         const kw = this.q.trim().toLowerCase();
+         const allowedUnits = new Set(this.selectedUnits);
+         const list = this.rows.filter(r => {
+           if (!allowedUnits.has(r.unit || '-')) return false;
+           if (this.filterStatus === 'out' && r.status !== 'out') return false;
+           if (this.filterStatus === 'low' && r.status !== 'low') return false;
+           if (this.filterStatus === 'flagged' && !r.flagged) return false;
+           if (kw && !`${r.sku} ${r.name} ${r.location} ${r.unit}`.toLowerCase().includes(kw)) return false;
+           return true;
+         });
+         const mult = this.sortDir === 'asc' ? 1 : -1;
+         const col = this.sortCol;
+         return [...list].sort((a, b) => {
+           const av = a[col], bv = b[col];
+           if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * mult;
+           return String(av ?? '').localeCompare(String(bv ?? '')) * mult;
+         });
+       },
+       get allVisibleSelected() {
+         return this.filtered.length > 0 && this.filtered.every(r => this.selected.includes(r.name));
+       },
+       toggleSelectAll() {
+         if (this.allVisibleSelected) {
+           const vis = new Set(this.filtered.map(r => r.name));
+           this.selected = this.selected.filter(n => !vis.has(n));
+         } else {
+           const next = new Set(this.selected);
+           for (const r of this.filtered) next.add(r.name);
+           this.selected = [...next];
+         }
+       },
+       toggleSelect(name) {
+         this.selected = this.selected.includes(name)
+           ? this.selected.filter(x => x !== name)
+           : [...this.selected, name];
+       },
+       async adjustQty(r, delta) {
+         const next = Math.max(0, (r.qty || 0) + delta);
+         r.qty = next;
+         r.need = r.stock_max > 0 ? Math.max(0, r.stock_max - next) : 0;
+         r.status = next <= 0 ? 'out' : (r.stock_min > 0 && next <= r.stock_min ? 'low' : 'ok');
+         const body = new URLSearchParams({ qty: String(next) });
+         await fetch(`/api/stock/${r.id}/qty`, { method: 'POST', body });
+       },
+       async toggleFlag(r) {
+         r.flagged = !r.flagged;
+         const body = new URLSearchParams({ flagged: String(r.flagged) });
+         await fetch(`/api/stock/${r.id}/flag`, { method: 'POST', body });
+       },
+       async removeRow(r) {
+         this.rows = this.rows.filter(x => x.id !== r.id);
+         this.selected = this.selected.filter(n => n !== r.name);
+         await fetch(`/api/stock/${r.id}`, { method: 'DELETE' });
+       },
+       compareOne(name) {
+         Alpine.$data(document.getElementById('app-shell')).searchFromStock([name]);
+       },
+       compareSelected() {
+         if (!this.selected.length) return;
+         Alpine.$data(document.getElementById('app-shell')).searchFromStock([...this.selected]);
+       }
+     }"
+     class="space-y-4">
+
+  <script type="application/json" x-ref="stockData">{{ stock_items|tojson }}</script>
+
+  <!-- Header & Primary Actions -->
+  <div class="flex flex-wrap items-end justify-between gap-3">
+    <div>
+      <h1 class="text-[20px] font-semibold tracking-[-0.02em] text-ink">{{ t.stock_title }}</h1>
+      <p class="text-[13px] text-body mt-1">{{ t.stock_subtitle }}</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <form hx-post="/api/stock/import" hx-target="#stock-panel" hx-swap="innerHTML" hx-encoding="multipart/form-data" class="inline-flex">
+        <label class="h-8 px-3 rounded-[6px] border border-line bg-surface text-[12px] font-medium text-ink hover:bg-subtle hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
+          <svg class="w-3.5 h-3.5 text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M8 10V3M5 6l3-3 3 3M3 12.5h10"/>
+          </svg>
+          <span>{{ t.stock_import_excel }}</span>
+          <input type="file" name="file" accept=".xlsx" class="hidden" @change="$el.form.requestSubmit()">
+        </label>
+      </form>
+
+      <button type="button" @click="showAdd = !showAdd"
+              class="h-8 px-3 rounded-[6px] border border-line bg-surface text-[12px] font-medium text-ink hover:bg-subtle hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
+        <span>+ {{ t.stock_add_btn }}</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Inline Add Stock Form -->
+  <form x-show="showAdd" x-cloak
+        hx-post="/api/stock/add" hx-target="#stock-panel" hx-swap="innerHTML"
+        class="rounded-[12px] border border-line bg-surface p-4 grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-end animate-enter">
+    <label class="col-span-2 sm:col-span-2 flex flex-col gap-1 text-[11px] font-medium text-muted">
+      <span>{{ t.medicine_name }}</span>
+      <input name="name" required placeholder="e.g. PARACETAMOL 500MG"
+             class="h-8 rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] text-ink focus:border-accent">
+    </label>
+    <label class="flex flex-col gap-1 text-[11px] font-medium text-muted">
+      <span>{{ t.stock_col_sku }}</span>
+      <input name="sku" placeholder="P-101"
+             class="h-8 rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] text-ink focus:border-accent">
+    </label>
+    <label class="flex flex-col gap-1 text-[11px] font-medium text-muted">
+      <span>{{ t.stock_col_qty }}</span>
+      <input name="qty" type="number" min="0" value="0"
+             class="h-8 rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] font-mono text-ink focus:border-accent">
+    </label>
+    <label class="flex flex-col gap-1 text-[11px] font-medium text-muted">
+      <span>Min / Max</span>
+      <div class="flex gap-1.5">
+        <input name="stock_min" type="number" min="0" value="2" placeholder="Min"
+               class="h-8 w-1/2 rounded-[6px] border border-line bg-canvas px-2 text-[12px] font-mono text-ink focus:border-accent">
+        <input name="stock_max" type="number" min="0" value="10" placeholder="Max"
+               class="h-8 w-1/2 rounded-[6px] border border-line bg-canvas px-2 text-[12px] font-mono text-ink focus:border-accent">
+      </div>
+    </label>
+    <div class="flex items-center gap-1.5">
+      <input name="unit" value="กล่อง" placeholder="Unit"
+             class="h-8 w-20 rounded-[6px] border border-line bg-canvas px-2 text-[12px] text-ink focus:border-accent">
+      <button type="submit"
+              class="h-8 flex-1 px-3 rounded-[6px] bg-ink text-on-primary text-[12px] font-medium hover:opacity-90 cursor-pointer">
+        Save
+      </button>
+    </div>
+  </form>
+
+  <!-- Batch Selection Action Bar (appears cleanly when 1+ items checked) -->
+  <div x-show="selected.length > 0" x-cloak
+       class="flex items-center justify-between gap-3 rounded-[10px] border border-accent/40 bg-surface px-4 py-2.5 animate-enter">
+    <div class="flex items-center gap-2 text-[13px] text-ink">
+      <span class="h-2 w-2 rounded-full bg-accent shrink-0"></span>
+      <span class="font-medium" x-text="`${selected.length} selected`"></span>
+    </div>
+    <div class="flex items-center gap-2">
+      <button type="button" @click="selected = []"
+              class="h-7 px-2.5 rounded-[6px] border border-line bg-canvas text-[12px] text-muted hover:text-ink t-surface cursor-pointer">
+        {{ t.clear_history }}
+      </button>
+      <button type="button" @click="compareSelected()"
+              class="h-7 px-3 rounded-[6px] bg-ink text-on-primary text-[12px] font-medium hover:opacity-90 t-surface cursor-pointer">
+        {{ t.stock_compare_selected }} (<span x-text="selected.length"></span>)
+      </button>
+    </div>
+  </div>
+
+  <!-- Main Stock Table Card -->
+  <div class="rounded-[12px] border border-line bg-surface t-surface">
+    <!-- Status Filter Pills, Unit Popover & Search -->
+    <div class="flex flex-wrap items-center gap-2 border-b border-line bg-subtle/40 px-4 py-2.5 rounded-t-[12px]">
+      <div class="flex items-center gap-1.5">
+        <button type="button" @click="filterStatus = 'all'"
+                :class="filterStatus === 'all' ? 'bg-ink text-on-primary border-ink' : 'bg-surface text-body border-line hover:text-ink'"
+                class="h-7 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 t-surface cursor-pointer">
+          <span>{{ t.stock_all }}</span>
+          <span class="font-mono text-[10px] opacity-75" x-text="counts.all"></span>
+        </button>
+        <button type="button" @click="filterStatus = 'out'"
+                :class="filterStatus === 'out' ? 'bg-danger text-white border-danger' : 'bg-surface text-danger border-danger/30 hover:bg-danger/10'"
+                class="h-7 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 t-surface cursor-pointer">
+          <span>{{ t.stock_out_pill }}</span>
+          <span class="font-mono text-[10px] opacity-80" x-text="counts.out"></span>
+        </button>
+        <button type="button" @click="filterStatus = 'low'"
+                :class="filterStatus === 'low' ? 'bg-warn text-black border-warn' : 'bg-surface text-warn border-warn/40 hover:bg-warn/10'"
+                class="h-7 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 t-surface cursor-pointer">
+          <span>{{ t.stock_low_pill }}</span>
+          <span class="font-mono text-[10px] opacity-80" x-text="counts.low"></span>
+        </button>
+        <button type="button" @click="filterStatus = 'flagged'"
+                :class="filterStatus === 'flagged' ? 'bg-accent text-white border-accent' : 'bg-surface text-body border-line hover:text-ink'"
+                class="h-7 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 t-surface cursor-pointer">
+          <span>{{ t.stock_flagged_pill }}</span>
+          <span class="font-mono text-[10px] opacity-75" x-text="counts.flagged"></span>
+        </button>
+      </div>
+
+      <input type="search" x-model="q" placeholder="{{ t.stock_search_placeholder }}"
+             class="h-7 flex-1 min-w-[200px] rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] text-ink placeholder:text-faint focus:border-accent t-surface">
+
+      <!-- Unit Filter Popover -->
+      <div class="relative" x-show="unitOptions.length > 1" x-cloak @click.outside="unitMenuOpen = false">
+        <button type="button" @click="unitMenuOpen = !unitMenuOpen"
+                class="h-7 px-2.5 rounded-[6px] border border-line bg-canvas text-[12px] font-medium text-ink hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
+          <span>{{ t.col_unit }}</span>
+          <span class="font-mono text-[11px] text-muted" x-text="`(${selectedUnits.length}/${unitOptions.length})`"></span>
+          <svg class="w-3 h-3 text-muted" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M3 4.5L6 7.5l3-3"/>
+          </svg>
+        </button>
+        <div x-show="unitMenuOpen" x-cloak
+             class="origin-top-right absolute right-0 mt-1.5 z-30 w-48 max-h-60 overflow-y-auto rounded-[8px] border border-line bg-surface p-2 shadow-[0_6px_16px_rgba(0,0,0,0.12)] space-y-1">
+          <div class="flex items-center justify-between px-1.5 pb-1.5 border-b border-line font-mono text-[11px]">
+            <button type="button" @click="selectedUnits = [...unitOptions]" class="text-body hover:text-ink cursor-pointer">{{ t.select_all }}</button>
+            <button type="button" @click="selectedUnits = []" class="text-body hover:text-danger cursor-pointer">{{ t.select_none }}</button>
+          </div>
+          <template x-for="u in unitOptions" :key="u">
+            <label class="flex items-center gap-2 px-1.5 py-1 rounded-[6px] hover:bg-subtle text-[12px] text-ink cursor-pointer select-none">
+              <input type="checkbox" :checked="selectedUnits.includes(u)" @change="toggleUnit(u)"
+                     class="rounded border-line accent-accent cursor-pointer">
+              <span class="truncate font-mono text-[11px]" x-text="u"></span>
+            </label>
+          </template>
+        </div>
+      </div>
+
+      <span class="font-mono text-[11px] text-muted" x-text="`${filtered.length} / ${rows.length}`"></span>
+    </div>
+
+    <!-- Sortable Stock Table -->
+    <div x-show="filtered.length > 0" class="overflow-x-auto rounded-b-[12px]">
+      <table class="w-full text-left border-collapse">
+        <thead>
+          <tr class="border-b border-line bg-subtle/40 font-mono text-[11px] font-medium uppercase tracking-[0.04em] text-muted select-none">
+            <th class="px-4 py-3 w-8">
+              <input type="checkbox" :checked="allVisibleSelected" @change="toggleSelectAll()"
+                     aria-label="Select all visible items"
+                     class="rounded border-line accent-accent cursor-pointer">
+            </th>
+            <th @click="toggleSort('sku')" class="px-3 py-3 whitespace-nowrap cursor-pointer hover:text-ink t-surface">
+              <span>{{ t.stock_col_sku }}</span>
+              <span class="ml-1 text-accent" x-text="sortArrow('sku')"></span>
+            </th>
+            <th @click="toggleSort('name')" class="px-4 py-3 min-w-[280px] cursor-pointer hover:text-ink t-surface">
+              <span>{{ t.col_item }}</span>
+              <span class="ml-1 text-accent" x-text="sortArrow('name')"></span>
+            </th>
+            <th @click="toggleSort('qty')" class="px-4 py-3 text-center whitespace-nowrap cursor-pointer hover:text-ink t-surface">
+              <span>{{ t.stock_col_qty }}</span>
+              <span class="ml-1 text-accent" x-text="sortArrow('qty')"></span>
+            </th>
+            <th @click="toggleSort('unit')" class="px-4 py-3 whitespace-nowrap cursor-pointer hover:text-ink t-surface">
+              <span>{{ t.col_unit }}</span>
+              <span class="ml-1 text-accent" x-text="sortArrow('unit')"></span>
+            </th>
+            <th @click="toggleSort('stock_min')" class="px-4 py-3 whitespace-nowrap cursor-pointer hover:text-ink t-surface">
+              <span>{{ t.stock_col_minmax }}</span>
+              <span class="ml-1 text-accent" x-text="sortArrow('stock_min')"></span>
+            </th>
+            <th @click="toggleSort('need')" class="px-4 py-3 text-right whitespace-nowrap cursor-pointer hover:text-ink t-surface">
+              <span>{{ t.stock_col_need }}</span>
+              <span class="ml-1 text-accent" x-text="sortArrow('need')"></span>
+            </th>
+            <th class="px-4 py-3 text-right whitespace-nowrap">{{ t.stock_col_actions }}</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-line text-[13px]">
+          <template x-for="r in filtered" :key="r.id || r.name">
+            <tr :class="selected.includes(r.name) ? 'bg-accent/5' : 'hover:bg-subtle/40'"
+                class="align-middle t-surface">
+              <td class="px-4 py-3.5">
+                <input type="checkbox" :checked="selected.includes(r.name)" @change="toggleSelect(r.name)"
+                       class="rounded border-line accent-accent cursor-pointer">
+              </td>
+              <td class="px-3 py-3.5 font-mono text-[11px] text-muted whitespace-nowrap" x-text="r.sku || '-'"></td>
+              <td class="px-4 py-3.5">
+                <button type="button" @click="compareOne(r.name)" class="text-left group cursor-pointer">
+                  <div class="font-medium text-ink group-hover:text-accent leading-snug t-surface" x-text="r.name"></div>
+                  <div class="mt-1 flex items-center gap-1.5 text-[11px] text-muted">
+                    <span class="h-1.5 w-1.5 rounded-full shrink-0"
+                          :class="r.status === 'out' ? 'bg-danger' : r.status === 'low' ? 'bg-warn' : 'bg-success'"></span>
+                    <span x-text="r.status === 'out' ? '{{ t.stock_out_pill }}' : (r.status === 'low' ? '{{ t.stock_low_pill }}' : 'OK')"></span>
+                    <span x-show="r.location" class="text-faint">·</span>
+                    <span x-show="r.location" x-text="r.location"></span>
+                  </div>
+                </button>
+              </td>
+              <td class="px-4 py-3.5 text-center whitespace-nowrap">
+                <div class="inline-flex items-center gap-1.5">
+                  <button type="button" @click="adjustQty(r, -1)"
+                          class="h-6 w-6 rounded-[5px] border border-line bg-canvas text-muted hover:text-ink hover:border-line-strong font-mono text-[12px] cursor-pointer">−</button>
+                  <span class="w-8 text-center font-mono text-[13px] font-semibold tabular"
+                        :class="r.status === 'out' ? 'text-danger' : r.status === 'low' ? 'text-warn' : 'text-ink'"
+                        x-text="r.qty"></span>
+                  <button type="button" @click="adjustQty(r, 1)"
+                          class="h-6 w-6 rounded-[5px] border border-line bg-canvas text-muted hover:text-ink hover:border-line-strong font-mono text-[12px] cursor-pointer">+</button>
+                </div>
+              </td>
+              <td class="px-4 py-3.5 font-mono text-[12px] text-body whitespace-nowrap" x-text="r.unit"></td>
+              <td class="px-4 py-3.5 font-mono text-[12px] text-muted whitespace-nowrap" x-text="`${r.stock_min} / ${r.stock_max}`"></td>
+              <td class="px-4 py-3.5 text-right font-mono text-[12px] whitespace-nowrap">
+                <span :class="r.need > 0 ? 'text-ink font-semibold' : 'text-faint'" x-text="r.need > 0 ? `+${r.need}` : '-'"></span>
+              </td>
+              <td class="px-4 py-3.5 text-right whitespace-nowrap">
+                <div class="inline-flex items-center gap-1.5">
+                  <button type="button" @click="toggleFlag(r)"
+                          :title="r.flagged ? '{{ t.stock_flagged_btn }}' : '{{ t.stock_flag_btn }}'"
+                          :aria-label="r.flagged ? '{{ t.stock_flagged_btn }}' : '{{ t.stock_flag_btn }}'"
+                          :aria-pressed="r.flagged.toString()"
+                          :class="r.flagged ? 'border-warn/50 bg-warn/10 text-warn' : 'border-line bg-canvas text-muted hover:text-ink hover:border-line-strong'"
+                          class="h-7 w-7 rounded-[6px] border inline-flex items-center justify-center t-surface cursor-pointer">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" :fill="r.flagged ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M3.5 14V2.5"/>
+                      <path d="M3.5 3h8.5l-1.8 3 1.8 3H3.5"/>
+                    </svg>
+                  </button>
+                  {% if can_see_price %}
+                  <button type="button" @click="removeRow(r)"
+                          class="h-7 w-7 rounded-[6px] border border-transparent text-faint hover:text-danger hover:border-line inline-flex items-center justify-center t-surface cursor-pointer"
+                          title="Delete">×</button>
+                  {% endif %}
+                </div>
+              </td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
+
+    <div x-show="filtered.length === 0" class="px-6 py-12 text-center text-[13px] text-muted">
+      {{ t.stock_empty }}
+    </div>
+  </div>
+</div>

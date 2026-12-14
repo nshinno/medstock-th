@@ -7,7 +7,7 @@
 <script>
   (function () {
     const saved = localStorage.getItem("theme");
-    const dark = saved ? saved === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    const dark = saved ? saved === "dark" : true;
     document.documentElement.classList.toggle("dark", dark);
   })();
 </script>
@@ -100,6 +100,10 @@
         leftOpen: sessionStorage.getItem('ui_left') !== '0',
         rightOpen: sessionStorage.getItem('ui_right') === '1',
         pendingApproval: false,
+        authOpen: false,
+        authUser: '',
+        authPass: '',
+        authError: '',
         searching: false,
         searchElapsed: '0.0',
         searchStageIdx: 0,
@@ -199,6 +203,27 @@
             : [{ name: query, suggestions: [], activeIdx: -1, open: false }];
           this.notify('{{ t.toast_loaded_history }}');
         },
+        searchFromStock(names) {
+          const clean = (names || []).map(s => String(s).trim()).filter(Boolean);
+          if (!clean.length) return;
+          this.setTab('search');
+          this.items = clean.map(name => ({ name, suggestions: [], activeIdx: -1, open: false }));
+          this.$nextTick(() => {
+            const form = document.getElementById('search-form');
+            if (form) form.requestSubmit();
+          });
+        },
+        async submitAuth() {
+          this.authError = '';
+          const body = new URLSearchParams({ username: this.authUser, password: this.authPass });
+          const res = await fetch('/api/auth/login', { method: 'POST', body });
+          const data = await res.json();
+          if (data.ok) {
+            window.location.reload();
+          } else {
+            this.authError = data.error || '{{ t.invalid_login }}';
+          }
+        },
         approveRefresh() {
           this.pendingApproval = false;
           this.tab = 'search';
@@ -240,6 +265,11 @@
               class="h-7 px-2.5 rounded-[6px] border text-[13px] font-medium t-surface cursor-pointer">
         {{ t.tab_search }}
       </button>
+      <button type="button" @click="setTab('stock')"
+              :class="tab === 'stock' ? 'bg-surface text-ink border-line' : 'border-transparent text-body hover:text-ink'"
+              class="h-7 px-2.5 rounded-[6px] border text-[13px] font-medium t-surface cursor-pointer">
+        {{ t.tab_stock }}
+      </button>
       <button type="button" @click="setTab('chat')"
               :class="tab === 'chat' ? 'bg-surface text-ink border-line' : 'border-transparent text-body hover:text-ink'"
               class="h-7 px-2.5 rounded-[6px] border text-[13px] font-medium t-surface cursor-pointer">
@@ -248,8 +278,34 @@
     </nav>
   </div>
 
-  <!-- Right Controls: Flicker-free HTMX Language Switch + Apple-style Theme Switch + Inspector Toggle -->
+  <!-- Right Controls: Role Switcher + Flicker-free HTMX Language Switch + Theme Switch + Inspector Toggle -->
   <div class="flex items-center gap-3 shrink-0">
+    <div class="relative" @click.outside="authOpen = false">
+      <button type="button" @click="authOpen = !authOpen"
+              class="h-7 px-2.5 rounded-[6px] border border-line bg-surface text-[12px] font-medium text-ink hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
+        <span class="h-1.5 w-1.5 rounded-full {% if user.role == 'owner' %}bg-success{% else %}bg-accent{% endif %}"></span>
+        <span>{% if user.role == 'owner' %}{{ t.role_owner }}{% else %}{{ t.role_staff }}{% endif %}</span>
+        <svg class="w-3 h-3 text-muted" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M3 4.5L6 7.5l3-3"/>
+        </svg>
+      </button>
+      <div x-show="authOpen" x-cloak
+           class="absolute right-0 mt-1.5 z-50 w-60 rounded-[10px] border border-line bg-surface p-3 shadow-[0_8px_24px_rgba(0,0,0,0.14)] space-y-2.5">
+        <div class="space-y-0.5">
+          <div class="text-[13px] font-semibold text-ink">{{ user.display_name }}</div>
+          <div class="font-mono text-[11px] text-muted">@{{ user.username }} · {% if user.role == 'owner' %}{{ t.role_owner }}{% else %}{{ t.role_staff }}{% endif %}</div>
+        </div>
+        <div class="border-t border-line pt-2.5">
+          <form method="post" action="/api/auth/logout">
+            <button type="submit"
+                    class="w-full h-8 rounded-[6px] border border-line bg-canvas text-[12px] font-medium text-danger hover:bg-danger/10 hover:border-danger/40 t-surface cursor-pointer">
+              Sign out
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+
     <div class="relative inline-flex items-center rounded-[6px] border border-line bg-surface p-0.5 font-mono text-[11px]" role="group" aria-label="Language switch">
       <button type="button"
               hx-get="/lang/en" hx-select="#app-shell" hx-target="#app-shell" hx-swap="outerHTML transition:true"
@@ -352,7 +408,7 @@
   <!-- Pane 2: Center Stream (smoothly adjusts width as rails glide) -->
   <main class="flex-1 flex flex-col min-w-0 bg-canvas t-surface">
     <div id="center-stream" class="flex-1 overflow-y-auto">
-      <div id="center-content" :class="tab === 'search' ? 'max-w-[1260px]' : 'max-w-[780px]'" class="mx-auto px-6 lg:px-8 py-7 transition-[max-width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
+      <div id="center-content" :class="tab === 'chat' ? 'max-w-[780px]' : 'max-w-[1260px]'" class="mx-auto px-6 lg:px-8 py-7 transition-[max-width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
 
         <!-- TAB 1: Medicine Search & Comparator -->
         <section x-show="tab === 'search'"
@@ -529,7 +585,17 @@
           </div>
         </section>
 
-        <!-- TAB 2: Assistant (Harness Stream) -->
+        <!-- TAB 2: Pharmacy Stock & Reorder Management -->
+        <section x-show="tab === 'stock'" x-cloak
+                 x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-250"
+                 x-transition:enter-start="opacity-0 translate-y-1.5"
+                 x-transition:enter-end="opacity-100 translate-y-0">
+          <div id="stock-panel">
+            {% include "partials/stock.html" %}
+          </div>
+        </section>
+
+        <!-- TAB 3: Assistant (Harness Stream) -->
         <section x-show="tab === 'chat'" x-cloak
                  x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-250"
                  x-transition:enter-start="opacity-0 translate-y-1.5"
@@ -540,10 +606,17 @@
               <h1 class="text-[20px] font-semibold tracking-[-0.02em] text-ink">{{ t.assistant_title }}</h1>
               <p class="text-[13px] text-body mt-1">{{ t.assistant_subtitle }}</p>
             </div>
-            <button type="button" @click="pendingApproval = true"
-                    class="h-7 px-2.5 rounded-[6px] border border-line bg-surface text-[12px] font-medium text-body hover:text-ink hover:border-line-strong t-surface cursor-pointer shrink-0">
-              {{ t.refresh_snapshot }}
-            </button>
+            <div class="flex items-center gap-2 shrink-0">
+              <button type="button"
+                      hx-post="/api/chat/clear" hx-target="#chat-log" hx-swap="innerHTML"
+                      class="h-7 px-2.5 rounded-[6px] border border-line bg-surface text-[12px] font-medium text-muted hover:text-ink hover:border-line-strong t-surface cursor-pointer">
+                {{ t.clear_chat }}
+              </button>
+              <button type="button" @click="pendingApproval = true"
+                      class="h-7 px-2.5 rounded-[6px] border border-line bg-surface text-[12px] font-medium text-body hover:text-ink hover:border-line-strong t-surface cursor-pointer">
+                {{ t.refresh_snapshot }}
+              </button>
+            </div>
           </div>
 
           <!-- Active Snapshot Banner: shows clearly which search data the AI is reading -->
@@ -621,7 +694,19 @@
       </div>
 
       <div class="border-t border-line bg-surface px-6 py-3 t-surface">
-        <form hx-post="/api/chat" hx-target="#chat-log" hx-swap="beforeend"
+        <!-- One-click Pharmacy Business Partner Quick Prompts -->
+        <div class="max-w-[760px] mx-auto mb-2.5 flex flex-wrap items-center gap-1.5">
+          {% for qp in [t.qp_reorder, t.qp_compare, t.qp_expiry, t.qp_line] %}
+          <button type="button" :disabled="sendingChat"
+                  @click="const f = document.getElementById('chat-form'); const inp = f.querySelector('input[name=message]'); inp.value = $el.dataset.prompt; f.requestSubmit();"
+                  data-prompt="{{ qp }}"
+                  class="h-6 px-2.5 rounded-full border border-line bg-canvas text-[11px] font-medium text-body hover:text-ink hover:border-line-strong disabled:opacity-50 t-surface cursor-pointer">
+            {{ qp }}
+          </button>
+          {% endfor %}
+        </div>
+
+        <form id="chat-form" hx-post="/api/chat" hx-target="#chat-log" hx-swap="beforeend"
               hx-on::before-request="
                 const inp = this.querySelector('input[name=message]');
                 const d = Alpine.$data(document.getElementById('app-shell'));

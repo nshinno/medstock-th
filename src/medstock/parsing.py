@@ -1,4 +1,5 @@
 """Heuristic extraction of structured comparison fields from raw supplier card text."""
+from datetime import date
 import re
 
 # Bilingual regular expressions for Thai pharmacy B2B catalog metadata.
@@ -90,6 +91,24 @@ def _parse_expiry_key(expiry: str) -> str:
     if y < 100:
         y += 2000
     return f"{y:04d}-{mo:02d}-{d:02d}"
+
+
+def classify_expiry(expiry_key: str) -> str:
+    """Classify an ISO expiry date into 'expired', 'critical' (< 6m), 'warn' (< 1y), or 'ok'."""
+    if not expiry_key or expiry_key.startswith("9999"):
+        return "ok"
+    try:
+        exp = date.fromisoformat(expiry_key)
+    except ValueError:
+        return "ok"
+    days = (exp - date.today()).days
+    if days < 0:
+        return "expired"
+    if days <= 180:
+        return "critical"
+    if days <= 365:
+        return "warn"
+    return "ok"
 
 
 def parse_listing(raw: str) -> dict:

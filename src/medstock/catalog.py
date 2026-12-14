@@ -49,6 +49,87 @@ def _cell_text(cell: ET.Element, shared: list[str]) -> str:
     return val.text.strip()
 
 
+def parse_stock_sheet_bytes(raw_bytes: bytes) -> list[dict]:
+    """Parse full stock rows (sku, name, location, qty, unit, stock_min, stock_max) from an .xlsx file."""
+    import io
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            shared: list[str] = []
+            if "xl/sharedStrings.xml" in zf.namelist():
+                ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                shared = [
+                    "".join(t.text or "" for t in si.findall(".//s:t", NS))
+                    for si in ss_root.findall("s:si", NS)
+                ]
+            sheet_root = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+    except Exception:
+        return []
+
+    col_map: dict[str, str] = {}
+    items: list[dict] = []
+    seen: set[str] = set()
+
+    def _to_int(val: str) -> int:
+        try:
+            return int(float(val.replace(",", "").strip()))
+        except Exception:
+            return 0
+
+    for row in sheet_root.findall(".//s:sheetData/s:row", NS):
+        cells: dict[str, str] = {}
+        for cell in row.findall("s:c", NS):
+            m = CELL_COL_RE.match(cell.attrib.get("r", ""))
+            if not m:
+                continue
+            text = _cell_text(cell, shared)
+            if text:
+                cells[m.group(1)] = text
+        if not cells:
+            continue
+        if "name" not in col_map:
+            for col, val in cells.items():
+                v = val.strip()
+                if v in ("สินค้า", "ชื่อสินค้า", "Medicine", "Product"):
+                    col_map["name"] = col
+                elif v in ("รหัส", "SKU", "Code"):
+                    col_map["sku"] = col
+                elif v in ("สถานที่เก็บ", "Location", "Shelf"):
+                    col_map["location"] = col
+                elif v in ("จำนวน", "Qty", "Balance", "Stock"):
+                    col_map["qty"] = col
+                elif v in ("หน่วย", "Unit"):
+                    col_map["unit"] = col
+                elif v.lower() in ("stock min", "min"):
+                    col_map["min"] = col
+                elif v.lower() in ("stock max", "max"):
+                    col_map["max"] = col
+            continue
+
+        name = cells.get(col_map.get("name", ""), "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        items.append({
+            "sku": cells.get(col_map.get("sku", ""), "").strip(),
+            "name": name,
+            "location": cells.get(col_map.get("location", ""), "").strip(),
+            "qty": _to_int(cells.get(col_map.get("qty", ""), "0")),
+            "unit": cells.get(col_map.get("unit", ""), "").strip() or "-",
+            "stock_min": _to_int(cells.get(col_map.get("min", ""), "0")),
+            "stock_max": _to_int(cells.get(col_map.get("max", ""), "0")),
+        })
+    return items
+
+
+def load_stock_records() -> list[dict]:
+    """Load full structured stock records from the local StockBal_MinMax.xlsx file."""
+    path = _find_stock_sheet()
+    if path is None:
+        return []
+    return parse_stock_sheet_bytes(path.read_bytes())
+
+
 @lru_cache(maxsize=1)
 def load_catalog() -> list[str]:
     """Parse unique product names from the 'สินค้า' column of the local stock sheet."""

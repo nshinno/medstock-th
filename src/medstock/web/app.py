@@ -2,7 +2,10 @@
 
 Start locally via: ``fastapi dev src/medstock/web/app.py``.
 """
+import hashlib
+import hmac
 import json
+import os
 import sys
 import time
 from datetime import datetime
@@ -13,15 +16,21 @@ SRC_DIR = str(Path(__file__).resolve().parents[2])
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from playwright.async_api import async_playwright
 
 from medstock import catalog, collector, db, llm
-from medstock.config import AUTH_DIR, CACHE_DIR, OLLAMA_MODEL, OLLAMA_URL, SUPPLIERS, login_file, supplier_id
-from medstock.parsing import clean_display_title, extract_brand_fallback, extract_dosage_form, parse_listing
+from medstock.config import AUTH_DIR, CACHE_DIR, DATABASE_URL, OLLAMA_MODEL, OLLAMA_URL, SUPPLIERS, login_file, supplier_id
+from medstock.parsing import (
+    classify_expiry,
+    clean_display_title,
+    extract_brand_fallback,
+    extract_dosage_form,
+    parse_listing,
+)
 from medstock.search_utils import classify_match, dedup_key
 from medstock.suppliers import ADAPTERS
 from medstock.web.i18n import STOCK_KEYS, TRANSLATIONS, get_t, localize_form, localize_unit
@@ -44,8 +53,77 @@ SNAPSHOT: dict = {
 }
 
 
-def _localize_groups(groups: list[dict], lang: str, t: dict[str, str]) -> list[dict]:
-    """Attach language-specific unit, dosage form, brand, and stock labels to grouped rows."""
+APP_SECRET = os.getenv("APP_SECRET") or hashlib.sha256((DATABASE_URL or "medstock-local").encode()).hexdigest()
+SESSION_COOKIE = "medstock_session"
+
+
+def _sign_session(user: dict) -> str:
+    payload = f"{user['username']}|{user['role']}|{user['display_name']}"
+    sig = hmac.new(APP_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()[:24]
+    return f"{payload}|{sig}"
+
+
+def _get_current_user(request: Request) -> dict:
+    """Resolve authenticated user from signed cookie; defaults to Owner in local desktop mode."""
+    raw = request.cookies.get(SESSION_COOKIE, "")
+    if raw and raw.count("|") == 3:
+        username, role, display_name, sig = raw.split("|", 3)
+        payload = f"{username}|{role}|{display_name}"
+        expected = hmac.new(APP_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()[:24]
+        if hmac.compare_digest(sig, expected) and role in ("owner", "staff"):
+            return {"username": username, "role": role, "display_name": display_name}
+    return {"username": "owner", "role": "owner", "display_name": "Owner / Pharmacist"}
+
+
+def _is_owner(request: Request) -> bool:
+    return _get_current_user(request)["role"] == "owner"
+
+
+def _load_stock_view(lang: str) -> list[dict]:
+    """Return pharmacy stock items from Supabase (seeding from Excel if empty) or local Excel."""
+    items: list[dict] = []
+    if db.is_configured():
+        try:
+            db.init_schema()
+            db.ensure_default_users()
+            items = db.list_stock()
+            if not items:
+                excel_rows = catalog.load_stock_records()
+                if excel_rows:
+                    db.import_stock_items(excel_rows)
+                    items = db.list_stock()
+        except Exception as e:
+            print(f"[db] stock load failed: {e}")
+    if not items:
+        items = [
+            {"id": idx + 1, "flagged": False, **r}
+            for idx, r in enumerate(catalog.load_stock_records())
+        ]
+    out = []
+    for r in items:
+        qty = int(r.get("qty", 0) or 0)
+        s_min = int(r.get("stock_min", 0) or 0)
+        s_max = int(r.get("stock_max", 0) or 0)
+        need = max(0, s_max - qty) if s_max > 0 else 0
+        status = "out" if qty <= 0 else ("low" if s_min > 0 and qty <= s_min else "ok")
+        out.append({
+            "id": r.get("id"),
+            "sku": r.get("sku", ""),
+            "name": r.get("name", ""),
+            "location": r.get("location", ""),
+            "qty": qty,
+            "unit": localize_unit(r.get("unit", "-"), lang),
+            "stock_min": s_min,
+            "stock_max": s_max,
+            "need": need,
+            "flagged": bool(r.get("flagged", False)),
+            "status": status,
+        })
+    return out
+
+
+def _localize_groups(groups: list[dict], lang: str, t: dict[str, str], can_see_price: bool = True) -> list[dict]:
+    """Attach language-specific unit, dosage form, brand, expiry cue, and role-gated price labels."""
     localized = []
     for g in groups:
         loc_rows = []
@@ -54,14 +132,25 @@ def _localize_groups(groups: list[dict], lang: str, t: dict[str, str]) -> list[d
             unit_raw = r.get("unit", "-")
             form_key = r.get("dosage_form") or extract_dosage_form(f"{raw_item} {unit_raw}")
             brand_clean = extract_brand_fallback(raw_item, r.get("brand", "-"))
+            exp_state = classify_expiry(r.get("expiry_key", ""))
+            exp_badge = {
+                "expired": t["exp_expired"],
+                "critical": t["exp_6m"],
+                "warn": t["exp_1y"],
+            }.get(exp_state, "")
             loc_rows.append({
                 **r,
+                "price": r.get("price", "-") if can_see_price else t["price_restricted"],
+                "price_num": r.get("price_num") if can_see_price else None,
+                "raw_text": (r.get("raw_text") or raw_item) if can_see_price else raw_item,
                 "display_item": clean_display_title(raw_item),
                 "brand_display": brand_clean,
                 "dosage_form": form_key,
                 "form_display": localize_form(form_key, lang),
                 "unit_display": localize_unit(unit_raw, lang),
                 "stock_label": t[STOCK_KEYS.get(r.get("stock", "Unknown"), "stock_unknown")],
+                "expiry_state": exp_state,
+                "expiry_badge": exp_badge,
             })
         localized.append({
             "medicine": g["medicine"],
@@ -92,6 +181,7 @@ def _save_history() -> None:
 
 
 HISTORY: list[dict] = _load_history()
+CHAT_HISTORY: list[dict[str, str]] = []
 # Tracks live runtime health per supplier_id ('ok' | 'expired' | 'error') from recent searches.
 SUPPLIER_STATE: dict[str, str] = {}
 # Holds active manual Playwright login windows opened from the UI keyed by supplier_id.
@@ -224,10 +314,11 @@ async def _model_state() -> tuple[list[str], str]:
 
 
 @app.get("/lang/{lang}")
-def set_language(lang: str):
+def set_language(lang: str, next: str = "/"):
     """Persist the user's preferred UI language ('en' or 'th') in a cookie and reload."""
     chosen = lang if lang in TRANSLATIONS else "en"
-    res = RedirectResponse("/", status_code=303)
+    target = next if next.startswith("/") else "/"
+    res = RedirectResponse(target, status_code=303)
     res.set_cookie("lang", chosen, max_age=60 * 60 * 24 * 365, samesite="lax")
     return res
 
@@ -236,11 +327,17 @@ def set_language(lang: str):
 async def index(request: Request):
     """Render the primary 3-pane workspace shell, preserving any active search table."""
     lang, t = get_t(request)
+    user = _get_current_user(request)
+    can_see_price = user["role"] == "owner"
     models, default_model = await _model_state()
-    groups = _localize_groups(SNAPSHOT["groups"], lang, t) if SNAPSHOT["groups"] else []
+    groups = _localize_groups(SNAPSHOT["groups"], lang, t, can_see_price=can_see_price) if SNAPSHOT["groups"] else []
+    stock_items = _load_stock_view(lang)
     return templates.TemplateResponse(request, "index.html", {
         "lang": lang,
         "t": t,
+        "user": user,
+        "can_see_price": can_see_price,
+        "stock_items": stock_items,
         "suppliers": _supplier_statuses(),
         "history": HISTORY,
         "snapshot": SNAPSHOT,
@@ -344,11 +441,15 @@ async def search(
         _save_history()
 
     lang, t = get_t(request)
+    user = _get_current_user(request)
+    can_see_price = user["role"] == "owner"
     return templates.TemplateResponse(request, "partials/results.html", {
         "lang": lang,
         "t": t,
+        "user": user,
+        "can_see_price": can_see_price,
         "suppliers": _supplier_statuses(),
-        "groups": _localize_groups(groups, lang, t),
+        "groups": _localize_groups(groups, lang, t, can_see_price=can_see_price),
         "rows": rows,
         "warnings": warnings,
         "traces": traces,
@@ -363,6 +464,8 @@ async def search(
 def load_history_item(request: Request, index: int):
     """Restore a saved session history entry directly into the comparison table."""
     lang, t = get_t(request)
+    user = _get_current_user(request)
+    can_see_price = user["role"] == "owner"
     if 0 <= index < len(HISTORY):
         entry = HISTORY[index]
         groups = entry.get("groups", [])
@@ -379,8 +482,10 @@ def load_history_item(request: Request, index: int):
         return templates.TemplateResponse(request, "partials/results.html", {
             "lang": lang,
             "t": t,
+            "user": user,
+            "can_see_price": can_see_price,
             "suppliers": _supplier_statuses(),
-            "groups": _localize_groups(groups, lang, t),
+            "groups": _localize_groups(groups, lang, t, can_see_price=can_see_price),
             "rows": rows,
             "warnings": SNAPSHOT["warnings"],
             "traces": SNAPSHOT["traces"],
@@ -448,6 +553,124 @@ def delete_history_item(request: Request, index: int):
     })
 
 
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request):
+    """Render the dedicated Owner / Staff sign-in page."""
+    lang, t = get_t(request)
+    return templates.TemplateResponse(request, "login.html", {"lang": lang, "t": t})
+
+
+@app.post("/api/auth/logout")
+def auth_logout():
+    """Clear the signed session cookie and redirect to the login page."""
+    res = RedirectResponse("/login", status_code=303)
+    res.delete_cookie(SESSION_COOKIE)
+    return res
+
+
+@app.post("/api/auth/login")
+def auth_login(
+    request: Request,
+    username: str = Form(...),
+    password: str = Form(...),
+    remember: bool = Form(False),
+):
+    """Authenticate Owner or Staff against Supabase app_users and set signed HttpOnly cookie."""
+    _, t = get_t(request)
+    user = None
+    if db.is_configured():
+        try:
+            db.init_schema()
+            db.ensure_default_users()
+            user = db.authenticate_user(username, password)
+        except Exception:
+            user = None
+    else:
+        if username.strip().lower() == "owner" and password == "owner1234":
+            user = {"username": "owner", "display_name": "Owner / Pharmacist", "role": "owner"}
+        elif username.strip().lower() == "staff" and password == "staff1234":
+            user = {"username": "staff", "display_name": "Pharmacy Staff", "role": "staff"}
+    if not user:
+        return JSONResponse({"ok": False, "error": t["invalid_login"]}, status_code=401)
+    res = JSONResponse({"ok": True, "user": user})
+    cookie_kwargs = {"httponly": True, "samesite": "lax"}
+    if remember:
+        cookie_kwargs["max_age"] = 60 * 60 * 24 * 30
+    res.set_cookie(SESSION_COOKIE, _sign_session(user), **cookie_kwargs)
+    return res
+
+
+@app.post("/api/stock/add", response_class=HTMLResponse)
+def stock_add(
+    request: Request,
+    name: str = Form(...),
+    sku: str = Form(""),
+    location: str = Form(""),
+    qty: int = Form(0),
+    unit: str = Form("-"),
+    stock_min: int = Form(0),
+    stock_max: int = Form(0),
+):
+    """Add a new medicine to pharmacy_stock and return the refreshed stock partial."""
+    lang, t = get_t(request)
+    user = _get_current_user(request)
+    if db.is_configured() and name.strip():
+        db.add_stock_item(sku, name, location, qty, unit, stock_min, stock_max)
+    return templates.TemplateResponse(request, "partials/stock.html", {
+        "stock_items": _load_stock_view(lang), "t": t, "user": user, "can_see_price": user["role"] == "owner",
+    })
+
+
+@app.post("/api/stock/{item_id}/qty", response_class=HTMLResponse)
+def stock_set_qty(request: Request, item_id: int, qty: int = Form(...)):
+    """Update on-hand quantity for a stock item."""
+    lang, t = get_t(request)
+    user = _get_current_user(request)
+    if db.is_configured():
+        db.update_stock_item(item_id, qty=qty)
+    return templates.TemplateResponse(request, "partials/stock.html", {
+        "stock_items": _load_stock_view(lang), "t": t, "user": user, "can_see_price": user["role"] == "owner",
+    })
+
+
+@app.post("/api/stock/{item_id}/flag", response_class=HTMLResponse)
+def stock_toggle_flag(request: Request, item_id: int, flagged: bool = Form(...)):
+    """Toggle reorder flag on a stock item (available to both Staff and Owner)."""
+    lang, t = get_t(request)
+    user = _get_current_user(request)
+    if db.is_configured():
+        db.update_stock_item(item_id, flagged=flagged)
+    return templates.TemplateResponse(request, "partials/stock.html", {
+        "stock_items": _load_stock_view(lang), "t": t, "user": user, "can_see_price": user["role"] == "owner",
+    })
+
+
+@app.delete("/api/stock/{item_id}", response_class=HTMLResponse)
+def stock_delete(request: Request, item_id: int):
+    """Delete a stock item (Owner only)."""
+    lang, t = get_t(request)
+    user = _get_current_user(request)
+    if user["role"] == "owner" and db.is_configured():
+        db.delete_stock_item(item_id)
+    return templates.TemplateResponse(request, "partials/stock.html", {
+        "stock_items": _load_stock_view(lang), "t": t, "user": user, "can_see_price": user["role"] == "owner",
+    })
+
+
+@app.post("/api/stock/import", response_class=HTMLResponse)
+async def stock_import_excel(request: Request, file: UploadFile | None = File(None)):
+    """Import an uploaded .xlsx stock sheet (or local StockBal_MinMax.xlsx) into Supabase."""
+    lang, t = get_t(request)
+    user = _get_current_user(request)
+    if db.is_configured():
+        rows = catalog.parse_stock_sheet_bytes(await file.read()) if file else catalog.load_stock_records()
+        if rows:
+            db.import_stock_items(rows)
+    return templates.TemplateResponse(request, "partials/stock.html", {
+        "stock_items": _load_stock_view(lang), "t": t, "user": user, "can_see_price": user["role"] == "owner",
+    })
+
+
 @app.post("/api/suppliers/check", response_class=HTMLResponse)
 async def check_all_suppliers(request: Request):
     """Run headless preflight session verification across all suppliers and refresh the sidebar."""
@@ -469,8 +692,10 @@ async def check_all_suppliers(request: Request):
 
 @app.post("/api/suppliers/{sid}/login", response_class=HTMLResponse)
 async def start_supplier_login(request: Request, sid: str):
-    """Launch a visible browser window so the user can sign in to a supplier manually."""
+    """Launch a visible browser window so the Owner can sign in to a supplier manually."""
     _, t = get_t(request)
+    if not _is_owner(request):
+        return HTMLResponse("", status_code=403)
     info = _find_supplier(sid)
     if info:
         name, url = info
@@ -547,17 +772,43 @@ async def refresh_models(request: Request):
     })
 
 
+@app.post("/api/chat/clear", response_class=HTMLResponse)
+def clear_chat(request: Request):
+    """Clear multi-turn Assistant conversation memory and return a fresh greeting card."""
+    _, t = get_t(request)
+    CHAT_HISTORY.clear()
+    return HTMLResponse(
+        f'<div class="rounded-[12px] border border-line bg-surface p-4 text-[14px] text-body t-surface">{t["assistant_ready"]}</div>'
+    )
+
+
 @app.post("/api/chat", response_class=HTMLResponse)
 async def chat(request: Request, message: str = Form(...), model: str = Form("")):
-    """Forward a user prompt grounded in the active snapshot to the selected Ollama model."""
+    """Forward a user prompt grounded in live MedStock DBs + active snapshot to local Ollama."""
+    _, t = get_t(request)
+    q = message.strip()
     t0 = time.perf_counter()
-    answer, model_used, ok = await llm.ask(message.strip(), SNAPSHOT, model)
+    can_see_price = _is_owner(request)
+    answer, model_used, ok, sources = await llm.ask(
+        q,
+        SNAPSHOT,
+        model,
+        suppliers=_supplier_statuses(),
+        chat_history=CHAT_HISTORY,
+        can_see_price=can_see_price,
+    )
+    if ok:
+        CHAT_HISTORY.append({"role": "user", "content": q})
+        CHAT_HISTORY.append({"role": "assistant", "content": answer})
+        del CHAT_HISTORY[:-12]
     duration_ms = max(1, int((time.perf_counter() - t0) * 1000))
     return templates.TemplateResponse(request, "partials/chat.html", {
-        "question": message.strip(),
+        "t": t,
+        "question": q,
         "answer": answer,
         "model_used": model_used,
         "llm_ok": ok,
+        "sources": sources,
         "snapshot_query": SNAPSHOT["query"],
         "snapshot_count": len(SNAPSHOT["rows"]),
         "duration_ms": duration_ms,

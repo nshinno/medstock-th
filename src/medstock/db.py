@@ -7,6 +7,9 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime
+import hashlib
+import hmac
+import secrets
 from typing import Any
 
 import psycopg
@@ -81,6 +84,28 @@ COMMENT ON TABLE this_medicine_terminology IS
 CREATE INDEX IF NOT EXISTS idx_this_term_name_prefix ON this_medicine_terminology (name_lower text_pattern_ops);
 CREATE INDEX IF NOT EXISTS idx_this_term_name_trgm   ON this_medicine_terminology USING gin (name_lower gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_this_term_tok_trgm    ON this_medicine_terminology USING gin (first_token gin_trgm_ops);
+
+CREATE TABLE IF NOT EXISTS pharmacy_stock (
+    id          BIGSERIAL PRIMARY KEY,
+    sku         TEXT NOT NULL DEFAULT '',
+    name        TEXT NOT NULL UNIQUE,
+    location    TEXT NOT NULL DEFAULT '',
+    qty         INTEGER NOT NULL DEFAULT 0,
+    unit        TEXT NOT NULL DEFAULT '-',
+    stock_min   INTEGER NOT NULL DEFAULT 0,
+    stock_max   INTEGER NOT NULL DEFAULT 0,
+    flagged     BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS app_users (
+    id            BIGSERIAL PRIMARY KEY,
+    username      TEXT NOT NULL UNIQUE,
+    display_name  TEXT NOT NULL,
+    role          TEXT NOT NULL CHECK (role IN ('owner', 'staff')),
+    password_hash TEXT NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 """
 
 
@@ -514,4 +539,150 @@ def search_this_terminology(
                 for r in cur.fetchall():
                     _push(r)
     return out
+
+
+# ── Pharmacy Stock Management (Supabase) ─────────────────────────────────────
+
+def list_stock() -> list[dict[str, Any]]:
+    """Return all pharmacy stock items ordered by flagged / out / low status first."""
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, sku, name, location, qty, unit, stock_min, stock_max, flagged, updated_at
+                FROM pharmacy_stock
+                ORDER BY flagged DESC, (qty <= 0) DESC, (qty <= stock_min) DESC, name ASC
+                """
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+
+def import_stock_items(items: list[dict[str, Any]], replace_all: bool = False) -> int:
+    """Upsert stock records (e.g. from StockBal_MinMax.xlsx) into Supabase."""
+    if not items:
+        return 0
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            if replace_all:
+                cur.execute("TRUNCATE TABLE pharmacy_stock RESTART IDENTITY")
+            cur.executemany(
+                """
+                INSERT INTO pharmacy_stock (sku, name, location, qty, unit, stock_min, stock_max, updated_at)
+                VALUES (%(sku)s, %(name)s, %(location)s, %(qty)s, %(unit)s, %(stock_min)s, %(stock_max)s, NOW())
+                ON CONFLICT (name) DO UPDATE SET
+                    sku        = EXCLUDED.sku,
+                    location   = EXCLUDED.location,
+                    qty        = EXCLUDED.qty,
+                    unit       = EXCLUDED.unit,
+                    stock_min  = EXCLUDED.stock_min,
+                    stock_max  = EXCLUDED.stock_max,
+                    updated_at = NOW()
+                """,
+                items,
+            )
+        conn.commit()
+    return len(items)
+
+
+def add_stock_item(sku: str, name: str, location: str, qty: int, unit: str, stock_min: int, stock_max: int) -> None:
+    """Insert or update a single pharmacy stock item."""
+    import_stock_items([{
+        "sku": sku.strip(),
+        "name": name.strip(),
+        "location": location.strip(),
+        "qty": max(0, qty),
+        "unit": unit.strip() or "-",
+        "stock_min": max(0, stock_min),
+        "stock_max": max(0, stock_max),
+    }])
+
+
+def update_stock_item(
+    item_id: int,
+    qty: int | None = None,
+    stock_min: int | None = None,
+    stock_max: int | None = None,
+    flagged: bool | None = None,
+) -> None:
+    """Update quantity, thresholds, or reorder flag on a stock item."""
+    sets, params = [], []
+    if qty is not None:
+        sets.append("qty = %s")
+        params.append(max(0, qty))
+    if stock_min is not None:
+        sets.append("stock_min = %s")
+        params.append(max(0, stock_min))
+    if stock_max is not None:
+        sets.append("stock_max = %s")
+        params.append(max(0, stock_max))
+    if flagged is not None:
+        sets.append("flagged = %s")
+        params.append(bool(flagged))
+    if not sets:
+        return
+    sets.append("updated_at = NOW()")
+    params.append(item_id)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(f"UPDATE pharmacy_stock SET {', '.join(sets)} WHERE id = %s", params)
+        conn.commit()
+
+
+def delete_stock_item(item_id: int) -> None:
+    """Remove a stock item by primary key."""
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM pharmacy_stock WHERE id = %s", (item_id,))
+        conn.commit()
+
+
+# ── Staff / Owner Role-Based Auth (Supabase Postgres) ────────────────────────
+
+def _hash_password(password: str, salt: str | None = None) -> str:
+    salt = salt or secrets.token_hex(16)
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt.encode("utf-8"), n=16384, r=8, p=1)
+    return f"{salt}${dk.hex()}"
+
+
+def _verify_password(password: str, stored: str) -> bool:
+    if "$" not in stored:
+        return False
+    salt, expected = stored.split("$", 1)
+    actual = _hash_password(password, salt=salt).split("$", 1)[1]
+    return hmac.compare_digest(actual, expected)
+
+
+def ensure_default_users(owner_pw: str = "owner1234", staff_pw: str = "staff1234") -> None:
+    """Seed initial Owner and Staff accounts if ``app_users`` is empty."""
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS n FROM app_users")
+            if cur.fetchone()["n"] > 0:
+                return
+            cur.executemany(
+                """
+                INSERT INTO app_users (username, display_name, role, password_hash)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (username) DO NOTHING
+                """,
+                [
+                    ("owner", "Owner / Pharmacist", "owner", _hash_password(owner_pw)),
+                    ("staff", "Pharmacy Staff", "staff", _hash_password(staff_pw)),
+                ],
+            )
+        conn.commit()
+
+
+def authenticate_user(username: str, password: str) -> dict[str, Any] | None:
+    """Verify credentials against ``app_users`` and return user profile or None."""
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, username, display_name, role, password_hash FROM app_users WHERE LOWER(username) = LOWER(%s)",
+                (username.strip(),),
+            )
+            row = cur.fetchone()
+    if not row or not _verify_password(password, row["password_hash"]):
+        return None
+    return {"id": row["id"], "username": row["username"], "display_name": row["display_name"], "role": row["role"]}
 

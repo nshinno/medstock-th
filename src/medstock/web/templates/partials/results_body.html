@@ -321,10 +321,12 @@
               <span>{{ t.col_brand }}</span>
               <span class="ml-1 text-accent" x-show="sortBadge('brand_display')" x-text="sortBadge('brand_display')"></span>
             </th>
+            {% if can_see_price %}
             <th @click="toggleSort('price_num')" class="px-4 py-3 text-right whitespace-nowrap cursor-pointer hover:text-ink t-surface">
               <span>{{ t.col_price }}</span>
               <span class="ml-1 text-accent" x-show="sortBadge('price_num')" x-text="sortBadge('price_num')"></span>
             </th>
+            {% endif %}
             <th @click="toggleSort('unit_display')" class="px-4 py-3 whitespace-nowrap cursor-pointer hover:text-ink t-surface">
               <span>{{ t.col_unit }}</span>
               <span class="ml-1 text-accent" x-show="sortBadge('unit_display')" x-text="sortBadge('unit_display')"></span>
@@ -368,9 +370,11 @@
               <td class="px-4 py-3.5 text-[12px] whitespace-nowrap">
                 <span :class="r.brand_display !== '-' ? 'text-ink font-medium' : 'text-faint'" x-text="r.brand_display"></span>
               </td>
+              {% if can_see_price %}
               <td class="px-4 py-3.5 text-right whitespace-nowrap">
                 <span class="font-mono text-[13px] font-semibold text-ink tabular" x-text="r.price"></span>
               </td>
+              {% endif %}
               <td class="px-4 py-3.5 font-mono text-[12px] whitespace-nowrap"
                   :class="r.unit_display !== '-' ? 'text-body' : 'text-faint'" x-text="r.unit_display"></td>
               <td class="px-4 py-3.5 whitespace-nowrap">
@@ -385,7 +389,14 @@
                 </span>
               </td>
               <td class="px-4 py-3.5 font-mono text-[12px] whitespace-nowrap">
-                <div :class="r.expiry !== '-' ? 'text-ink' : 'text-faint'" x-text="r.expiry"></div>
+                <div class="inline-flex items-center gap-1.5">
+                  <span :class="r.expiry === '-' ? 'text-faint' : (r.expiry_state === 'expired' || r.expiry_state === 'critical') ? 'text-danger font-medium' : r.expiry_state === 'warn' ? 'text-warn font-medium' : 'text-ink'"
+                        x-text="r.expiry"></span>
+                  <span x-show="r.expiry_badge"
+                        :class="(r.expiry_state === 'expired' || r.expiry_state === 'critical') ? 'border-danger/40 bg-danger/10 text-danger' : 'border-warn/40 bg-warn/10 text-warn'"
+                        class="rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] leading-none"
+                        x-text="r.expiry_badge"></span>
+                </div>
                 <div x-show="r.lot && r.lot !== '-'" class="text-[11px] text-muted mt-0.5" x-text="`Lot ${r.lot}`"></div>
               </td>
               <td x-show="hasPromo" class="px-4 py-3.5 text-[12px] leading-snug"
@@ -454,9 +465,11 @@
               <td class="px-4 py-3.5 text-[12px] whitespace-nowrap">
                 <span :class="r.brand_display !== '-' ? 'text-ink font-medium' : 'text-faint'" x-text="r.brand_display"></span>
               </td>
+              {% if can_see_price %}
               <td class="px-4 py-3.5 text-right whitespace-nowrap">
                 <span class="font-mono text-[13px] font-semibold text-ink tabular" x-text="r.price"></span>
               </td>
+              {% endif %}
               <td class="px-4 py-3.5 font-mono text-[12px] whitespace-nowrap"
                   :class="r.unit_display !== '-' ? 'text-body' : 'text-faint'" x-text="r.unit_display"></td>
               <td class="px-4 py-3.5 whitespace-nowrap">
@@ -471,7 +484,14 @@
                 </span>
               </td>
               <td class="px-4 py-3.5 font-mono text-[12px] whitespace-nowrap">
-                <div :class="r.expiry !== '-' ? 'text-ink' : 'text-faint'" x-text="r.expiry"></div>
+                <div class="inline-flex items-center gap-1.5">
+                  <span :class="r.expiry === '-' ? 'text-faint' : (r.expiry_state === 'expired' || r.expiry_state === 'critical') ? 'text-danger font-medium' : r.expiry_state === 'warn' ? 'text-warn font-medium' : 'text-ink'"
+                        x-text="r.expiry"></span>
+                  <span x-show="r.expiry_badge"
+                        :class="(r.expiry_state === 'expired' || r.expiry_state === 'critical') ? 'border-danger/40 bg-danger/10 text-danger' : 'border-warn/40 bg-warn/10 text-warn'"
+                        class="rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] leading-none"
+                        x-text="r.expiry_badge"></span>
+                </div>
                 <div x-show="r.lot && r.lot !== '-'" class="text-[11px] text-muted mt-0.5" x-text="`Lot ${r.lot}`"></div>
               </td>
               <td x-show="hasPromo" class="px-4 py-3.5 text-[12px] leading-snug"
