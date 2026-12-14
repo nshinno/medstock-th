@@ -40,8 +40,11 @@ CREATE TABLE IF NOT EXISTS supplier_listings (
     expiry_key    TEXT NOT NULL DEFAULT '9999-99-99',
     lot           TEXT NOT NULL DEFAULT '',
     promo         TEXT NOT NULL DEFAULT '-',
+    image_url     TEXT NOT NULL DEFAULT '',
     synced_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE supplier_listings ADD COLUMN IF NOT EXISTS image_url TEXT NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS idx_listings_supplier ON supplier_listings (supplier_id);
 CREATE INDEX IF NOT EXISTS idx_listings_query    ON supplier_listings (LOWER(query_term));
@@ -162,11 +165,11 @@ def replace_supplier_listings(
                     INSERT INTO supplier_listings (
                         supplier_id, supplier_name, query_term, raw_item, raw_text,
                         generic, brand, stock, price, price_num, unit,
-                        expiry, expiry_key, lot, promo, synced_at
+                        expiry, expiry_key, lot, promo, image_url, synced_at
                     ) VALUES (
                         %(supplier_id)s, %(supplier_name)s, %(query_term)s, %(raw_item)s, %(raw_text)s,
                         %(generic)s, %(brand)s, %(stock)s, %(price)s, %(price_num)s, %(unit)s,
-                        %(expiry)s, %(expiry_key)s, %(lot)s, %(promo)s, NOW()
+                        %(expiry)s, %(expiry_key)s, %(lot)s, %(promo)s, %(image_url)s, NOW()
                     )
                     """,
                     [
@@ -186,6 +189,7 @@ def replace_supplier_listings(
                             "expiry_key": r.get("expiry_key", "9999-99-99"),
                             "lot": r.get("lot", ""),
                             "promo": r.get("promo", "-"),
+                            "image_url": r.get("image_url", ""),
                         }
                         for r in rows
                     ],
@@ -252,11 +256,11 @@ def upsert_live_results(
                 INSERT INTO supplier_listings (
                     supplier_id, supplier_name, query_term, raw_item, raw_text,
                     generic, brand, stock, price, price_num, unit,
-                    expiry, expiry_key, lot, promo, synced_at
+                    expiry, expiry_key, lot, promo, image_url, synced_at
                 ) VALUES (
                     %(supplier_id)s, %(supplier_name)s, %(query_term)s, %(raw_item)s, %(raw_text)s,
                     %(generic)s, %(brand)s, %(stock)s, %(price)s, %(price_num)s, %(unit)s,
-                    %(expiry)s, %(expiry_key)s, %(lot)s, %(promo)s, NOW()
+                    %(expiry)s, %(expiry_key)s, %(lot)s, %(promo)s, %(image_url)s, NOW()
                 )
                 """,
                 [
@@ -276,6 +280,7 @@ def upsert_live_results(
                         "expiry_key": r.get("expiry_key", "9999-99-99"),
                         "lot": r.get("lot", ""),
                         "promo": r.get("promo", "-"),
+                        "image_url": r.get("image_url", ""),
                     }
                     for r in rows
                 ],
@@ -363,6 +368,7 @@ def search_cached(
             "promo": r["promo"],
             "eta": "-",
             "raw_text": r["raw_text"],
+            "image_url": r.get("image_url", ""),
             "source": "db",
         })
 

@@ -17,21 +17,22 @@ EXPIRY_RE = re.compile(
 LOT_RE = re.compile(r"Lot\s*No\.?\s*:?\s*([A-Za-z0-9_-]+)", re.I)
 PROMO_RE = re.compile(r"((?:โปร(?:โมชั[น่])?|แถม|ส่วนลด|Promo)[^\n)]*)", re.I)
 ETA_RE = re.compile(r"(?:delivery|จัดส่ง|ส่ง)\s*:?\s*([^\n]+)", re.I)
+IMG_LINE_RE = re.compile(r"^IMG:\s*(https?://\S+)\s*$", re.M)
 # Fallback manufacturer/brand extractors for Forte "(...;PATAR)" and Jaidee "(บ.ASIAN)"
 FORTE_MFR_RE = re.compile(r"\([^)]*;\s*([A-Za-z0-9\u0e00-\u0e7f ._-]{2,30})\)")
 JAIDEE_MFR_RE = re.compile(r"\((?:บ\.|บริษัท\s*)([A-Za-z0-9\u0e00-\u0e7f ._-]{2,30})\)")
 BRACKET_MFR_RE = re.compile(r"\s*\[[^\]]{2,40}\]")
 SEMICOLON_MFR_RE = re.compile(r";\s*[A-Za-z0-9\u0e00-\u0e7f ._-]{2,30}(?=\))")
-PACK_INFER_RE = re.compile(r"\b(\d+\s*x\s*\d+'?s|\d+'s|\d+\s*ml|\d+\s*g(?:m)?)\b", re.I)
 
+# Ordered dosage-form heuristics; checked before generic fallbacks to avoid false positives.
 DOSAGE_FORM_PATTERNS: tuple[tuple[str, re.Pattern], ...] = (
+    ("Patch", re.compile(r"\b(?:clip\s*cap|patch|plaster|bandage|gauze)\b|หมวกคลุมผม|แผ่นแปะ|พลาสเตอร์|ผ้าก๊อซ|ผ้าพัน", re.I)),
     ("Syrup", re.compile(r"\b(?:syrup|susp(?:ension)?|liquid|elixir|oral\s*sol)\b|น้ำเชื่อม|ยาน้ำ", re.I)),
     ("Tablet", re.compile(r"\b(?:tablets?|tabs?|caplets?|\d+\s*x\s*\d+'?s|(?:10|20|30|50|100|500|1000)'?s)\b|ยาเม็ด|เม็ด", re.I)),
-    ("Capsule", re.compile(r"\b(?:capsules?|caps?)\b|แคปซูล", re.I)),
+    ("Capsule", re.compile(r"\b(?:capsules?|caps)\b|แคปซูล", re.I)),
     ("Cream", re.compile(r"\b(?:cream|ointment|oint|gel|balm|lotion)\b|ครีม|ขี้ผึ้ง|เจล|ยาหม่อง", re.I)),
     ("Spray", re.compile(r"\b(?:spray|inhaler|nasal)\b|สเปรย์|พ่น", re.I)),
     ("Drops", re.compile(r"\b(?:drops?|eye\s*drop|ear\s*drop)\b|ยาหยอด|หยอดตา", re.I)),
-    ("Patch", re.compile(r"\b(?:patch|plaster|bandage|gauze)\b|แผ่นแปะ|พลาสเตอร์|ผ้าก๊อซ|ผ้าพัน", re.I)),
     ("Powder", re.compile(r"\b(?:powder|sachet|granule)\b|ยาผง|ยาชง|ซอง", re.I)),
     ("Injection", re.compile(r"\b(?:inj(?:ection)?|ampoule|vial)\b|ยาฉีด", re.I)),
 )
@@ -116,42 +117,47 @@ def parse_listing(raw: str) -> dict:
 
     Missing attributes default to ``"-"`` so cross-supplier tables remain aligned.
     """
-    lines = [ln.strip() for ln in raw.strip().splitlines() if ln.strip()]
+    img_match = IMG_LINE_RE.search(raw)
+    image_url = img_match.group(1).strip() if img_match else ""
+    clean_raw = IMG_LINE_RE.sub("", raw).strip()
+
+    lines = [ln.strip() for ln in clean_raw.splitlines() if ln.strip()]
     first_line = lines[0] if lines else "-"
-    low = raw.lower()
+    low = clean_raw.lower()
 
     stock = "Unknown"
-    if "out of stock" in low or "สินค้าหมด" in raw:
+    if "out of stock" in low or "สินค้าหมด" in clean_raw:
         stock = "Out of stock"
-    elif "low stock" in low or "ใกล้หมด" in raw:
+    elif "low stock" in low or "ใกล้หมด" in clean_raw:
         stock = "Low stock"
-    elif "in stock" in low or "มีสินค้า" in raw or "฿" in raw:
+    elif "in stock" in low or "มีสินค้า" in clean_raw or "฿" in clean_raw:
         stock = "In stock"
 
-    code = _match_first(CODE_RE, raw)
+    code = _match_first(CODE_RE, clean_raw)
     if code == "-":
         for ln in lines[1:4]:
             if SP_CODE_LINE_RE.match(ln):
                 code = ln
                 break
 
-    raw_price = _match_first(PRICE_RE, raw).replace("\u00a0", " ")
+    raw_price = _match_first(PRICE_RE, clean_raw).replace("\u00a0", " ")
     price_num = _parse_price_num(raw_price)
     price = f"{price_num:,.2f} ฿" if price_num is not None else "-"
-    unit = _match_first(UNIT_RE, raw)
+    unit = _match_first(UNIT_RE, clean_raw)
     # Normalize compact units like "Bottle100s" -> "Bottle 100s"
     unit = re.sub(r"([A-Za-z])(\d)", r"\1 \2", unit) if unit != "-" else "-"
-    expiry = _match_first(EXPIRY_RE, raw)
-    lot = _match_first(LOT_RE, raw)
-    generic = _match_first(GENERIC_RE, raw)
-    brand = extract_brand_fallback(first_line, _match_first(BRAND_RE, raw))
+    expiry = _match_first(EXPIRY_RE, clean_raw)
+    lot = _match_first(LOT_RE, clean_raw)
+    generic = _match_first(GENERIC_RE, clean_raw)
+    brand = extract_brand_fallback(first_line, _match_first(BRAND_RE, clean_raw))
     dosage_form = extract_dosage_form(f"{first_line} {unit}")
-    promo = _match_first(PROMO_RE, raw)
-    eta = _match_first(ETA_RE, raw)
+    promo = _match_first(PROMO_RE, clean_raw)
+    eta = _match_first(ETA_RE, clean_raw)
 
     return {
         "raw_item": first_line,
-        "raw_text": raw.strip(),
+        "raw_text": clean_raw,
+        "image_url": image_url,
         "code": code,
         "generic": generic,
         "brand": brand,

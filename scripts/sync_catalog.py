@@ -58,6 +58,7 @@ def _print_status_table(results: list[collector.SupplierResult]) -> None:
 
 
 async def run_sync(args: argparse.Namespace) -> int:
+    """Execute preflight session checks, clear failed suppliers, and sync active portals in parallel."""
     if not db.is_configured():
         print("ERROR: DATABASE_URL is not set. Add it to .env first.")
         return 1
@@ -148,6 +149,7 @@ async def run_sync(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
+    """Parse CLI arguments and launch the asynchronous catalog synchronization workflow."""
     parser = argparse.ArgumentParser(description="Preflight check and daily parallel Supabase sync for MedStock-TH.")
     parser.add_argument("--yes", "-y", action="store_true", help="Skip interactive confirmation prompt.")
     parser.add_argument("--limit", type=int, default=0, help="Limit number of catalog items (for testing).")

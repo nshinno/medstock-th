@@ -2,6 +2,7 @@
 
 Start locally via: ``fastapi dev src/medstock/web/app.py``.
 """
+import asyncio
 import hashlib
 import hmac
 import json
@@ -22,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from playwright.async_api import async_playwright
 
-from medstock import catalog, collector, db, llm
+from medstock import catalog, collector, db, llm, voice
 from medstock.config import AUTH_DIR, CACHE_DIR, DATABASE_URL, OLLAMA_MODEL, OLLAMA_URL, SUPPLIERS, login_file, supplier_id
 from medstock.parsing import (
     classify_expiry,
@@ -770,6 +771,15 @@ async def refresh_models(request: Request):
         "ollama_models": models,
         "default_model": default_model,
     })
+
+
+@app.post("/api/voice/transcribe")
+async def voice_transcribe(audio: UploadFile = File(...)):
+    """Transcribe a browser-recorded WAV clip using local Paxa PoopeyASR (50M)."""
+    raw = await audio.read()
+    suffix = Path(audio.filename or "clip.wav").suffix or ".wav"
+    res = await asyncio.to_thread(voice.transcribe_wav_bytes, raw, suffix)
+    return JSONResponse(res, status_code=200 if res["ok"] else 400)
 
 
 @app.post("/api/chat/clear", response_class=HTMLResponse)

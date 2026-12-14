@@ -38,14 +38,17 @@ MedStock-TH avoids a separate JavaScript build pipeline by pairing **FastAPI + J
 
 | Endpoint | Transport | Purpose |
 |---|---|---|
-| `GET /` | Full HTML | Renders the main workspace shell (`index.html`) |
-| `POST /api/search` | HTMX HTML + OOB | Runs concurrent headless Playwright search, updates results, history, supplier status badges, and summary |
-| `GET /api/suggest` | JSON (`fetch`) | Returns local Excel catalog autocomplete suggestions (`catalog.py`) |
-| `POST /api/chat` | HTMX HTML | Sends user prompt + active snapshot to local Ollama (`llm.py`) and appends reply bubble |
-| `GET /api/history` · `DELETE /api/history` | HTMX HTML | Restores a saved comparison table or clears session history (`data/history.json`) |
-| `POST /api/session/new` | HTMX HTML + OOB | Resets the active comparison workspace |
-| `GET /api/models` | HTMX HTML | Refreshes available local Ollama models |
-| `POST /lang/{lang}` | HTMX HTML | Switches `EN` / `TH` cookie and swaps `#app-shell` without full page flicker |
+| `GET /` · `GET /login` | Full HTML | Renders the main 3-pane workspace shell (`index.html`) or sign-in screen (`login.html`) |
+| `POST /api/auth/login` · `/api/auth/logout` | JSON / Redirect | Authenticates Owner/Staff against `app_users` and manages signed `HttpOnly` cookies |
+| `POST /api/search` | HTMX HTML + OOB | Queries Supabase cache (or live Playwright fallback) and updates results, history, supplier status, and summary |
+| `GET /api/suggest` | JSON (`fetch`) | Blends personal stock sheet with local SQLite FTS5 / Supabase `this_medicine_terminology` (`pg_trgm`) |
+| `POST /api/stock/*` · `DELETE /api/stock/{id}` | HTMX / `fetch` | Manages `pharmacy_stock` (Excel import, add/delete, inline qty & reorder flags) |
+| `POST /api/suppliers/check` · `/login*` | HTMX HTML + OOB | Runs headless preflight checks or launches visible Chrome for manual supplier re-login |
+| `POST /api/chat` · `/api/chat/clear` | HTMX HTML | Runs grounded Pharmacy Agent (`agent.py` + `llm.py`) against local Ollama with multi-turn memory |
+| `POST /api/voice/transcribe` | JSON (`fetch`) | Transcribes 16 kHz browser WAV audio via local `paxa-poopeyasr-50m` (`voice.py`) |
+| `GET /api/history/{i}` · `DELETE /api/history*` | HTMX HTML | Restores saved snapshots or removes entries from Supabase `search_history` |
+| `POST /api/session/new` · `GET /api/models` | HTMX HTML | Resets active comparison workspace or refreshes installed Ollama models |
+| `GET /lang/{lang}` | HTMX / Redirect | Switches `EN` / `TH` cookie without full-page flicker |
 
 ---
 
@@ -85,28 +88,33 @@ MedStock-TH avoids a separate JavaScript build pipeline by pairing **FastAPI + J
 ```text
 data/                       Local-only datasets & runtime cache (gitignored)
   raw/                      Original official archives (TMTRF*.zip, MasterTTMT*.zip)
-  reference/                Extracted official Thai terminology datasets (TMT / TTMT)
+  reference/                Extracted official THIS datasets (TMT / TTMT .xls)
   catalog/                  Pharmacy stock sheet (StockBal_MinMax.xlsx)
-  cache/                    Local fallback state (history.json)
+  cache/                    Generated SQLite FTS5 index (tmt_index.db) & fallback history.json
 docs/
   SETUP_GUIDE.md            Plain-language installation and setup guide
-  ARCHITECTURE.md           System architecture, safety invariants, and pipeline reference
+  CODEBASE_GUIDE.md         Mermaid flowcharts, complete file reference, and DB schema
+  ARCHITECTURE.md           System architecture, safety invariants, and endpoint map
+  AI_ROADMAP.md             AI Engineer portfolio milestones & evaluation plan
 scripts/
   login_setup.py            Interactive CLI to capture manual supplier sessions (.auth/)
   codegen.py                One-by-one Playwright Codegen + automatic adapter generator
-  sync_catalog.py           Preflight session check + daily Supabase catalog sync
+  sync_catalog.py           Preflight session check + parallel Supabase catalog sync
+  build_tmt_index.py        Official THIS (TMT/TTMT) SQLite FTS5 + Supabase pg_trgm indexer
 src/medstock/
-  config.py                 Repository paths, SUPPLIERS registry, DB & Ollama config
-  db.py                     PostgreSQL (Supabase) cache & search history persistence
+  config.py                 Repository paths, .env loader, SUPPLIERS registry & Ollama config
+  db.py                     PostgreSQL (Supabase) persistence (6 tables, persistent connection)
   collector.py              Headless async Playwright runner, preflight check & read-only guard
-  search_utils.py           Tiered fallback generator, relevance filter, dedup & classifier
-  parsing.py                Bilingual per-card metadata extractor and price normalizer
-  catalog.py                Zero-dependency Excel stock-sheet loader + fuzzy autocomplete
-  llm.py                    Async Ollama client grounded in the live snapshot
+  search_utils.py           Tiered fallback generator, relevance filter, dedup & LASA classifier
+  parsing.py                Bilingual metadata extractor, dosage-form & short-expiry classifier
+  catalog.py                Stock Excel loader + hybrid SQLite/Supabase THIS autocomplete
+  agent.py                  Deterministic pre-computation & grounding engine for Pharmacy AI
+  llm.py                    Low-temperature multi-turn local Ollama client
+  voice.py                  Local Paxa PoopeyASR (50M int8) speech-to-text with pharmacy boost
   suppliers/                Auto-discovered supplier adapters + shared card extractor (_base.py)
   web/
-    app.py                  FastAPI routes (/, /lang, /api/search, /api/suggest, /api/suppliers/*, /api/chat, /api/history, /api/models)
-    i18n.py                 English / Thai UI strings and unit localization
-    templates/              Jinja2 + HTMX + Alpine.js + Tailwind templates
-    static/                 Theme CSS, vendored Lenis smooth scroll, client JS
+    app.py                  FastAPI routes (search, stock, auth, suppliers, voice, chat, history)
+    i18n.py                 English / Thai UI strings, unit & dosage-form localization
+    templates/              Jinja2 + HTMX + Alpine.js + Tailwind templates (index, login, partials)
+    static/                 Theme CSS, vendored Lenis smooth scroll, Markdown & WAV recorder JS
 ```

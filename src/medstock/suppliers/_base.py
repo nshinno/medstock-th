@@ -1,5 +1,6 @@
 """Shared per-row / per-card read-only extraction utilities for supplier adapters."""
 import re
+from urllib.parse import urljoin
 
 from playwright.async_api import Locator, Page
 
@@ -47,6 +48,18 @@ EMPTY_RESULT_RE = re.compile(
     r"(?:ไม่พบผลลัพธ์|ไม่พบสินค้า|ไม่พบข้อมูล|no\s+results|no\s+products\s+(?:were\s+)?found)",
     re.I,
 )
+
+
+async def extract_card_image(item: Locator, base_url: str) -> str:
+    """Return the first real product image URL inside a card/row, resolved against ``base_url``."""
+    img = item.locator("img").first
+    if await img.count() == 0:
+        return ""
+    for attr in ("data-src", "data-lazy-src", "src"):
+        val = (await img.get_attribute(attr) or "").strip()
+        if val and not val.startswith("data:"):
+            return urljoin(base_url, val)
+    return ""
 
 
 def _clean_item_text(raw: str) -> str:
@@ -98,6 +111,9 @@ async def extract_items(
                 if title and not text.startswith(title):
                     lines = [ln for ln in text.splitlines() if ln != title]
                     text = "\n".join([title, *lines])
+            img_url = await extract_card_image(item, page.url)
+            if img_url:
+                text = f"{text}\nIMG: {img_url}"
             results.append(text)
         if results:
             return results

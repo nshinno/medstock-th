@@ -64,6 +64,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "qp_compare": "Compare current table & best value",
         "qp_expiry": "Audit short-expiry & stock risks",
         "qp_line": "Draft LINE purchase order",
+        "voice_start": "Voice command (PoopeyASR)",
+        "voice_stop": "Stop recording",
+        "voice_transcribing": "Transcribing voice…",
         "assistant_ready": "Hello! Search for a medicine first, then ask me to compare prices, find the cheapest option, or check expiry dates.",
         "reading_snapshot": "Reading prices from:",
         "no_active_data": "No search loaded yet — run a search or pick one from Recent Searches.",
@@ -220,6 +223,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "qp_compare": "วิเคราะห์ตารางเปรียบเทียบล่าสุด",
         "qp_expiry": "ตรวจความเสี่ยงยาใกล้หมดอายุและสต็อก",
         "qp_line": "ร่างข้อความสั่งซื้อส่ง LINE",
+        "voice_start": "สั่งงานด้วยเสียง (PoopeyASR)",
+        "voice_stop": "หยุดบันทึกเสียง",
+        "voice_transcribing": "กำลังแปลงเสียงเป็นข้อความ…",
         "assistant_ready": "สวัสดีครับ ลองค้นหายาก่อน แล้วถามให้ช่วยเปรียบเทียบราคา หาร้านที่ถูกที่สุด หรือดูวันหมดอายุได้เลย",
         "reading_snapshot": "กำลังอ้างอิงข้อมูลจาก:",
         "no_active_data": "ยังไม่มีข้อมูลค้นหา — ลองค้นหายาหรือเลือกจาก \"ค้นหาล่าสุด\" ด้านซ้าย",
@@ -370,6 +376,8 @@ TH_TO_EN_UNITS = (
     ("แคปซูล", "Cap"),
     ("ตลับ", "Case"),
     ("แพ็ค", "Pack"),
+    ("แพค", "Pack"),
+    ("ม้วน", "Roll"),
     ("ถุง", "Bag"),
     ("โหล", "Dozen"),
     ("ชิ้น", "Pc"),
@@ -393,7 +401,7 @@ def localize_unit(unit: str, lang: str) -> str:
     if out.startswith("ก."):
         out = "Box · " + out[2:]
     for th, en in TH_TO_EN_UNITS:
-        out = out.replace(th, f" {en}").strip()
+        out = out.replace(th, f" {en} ").strip()
     return " ".join(out.split())
 
 

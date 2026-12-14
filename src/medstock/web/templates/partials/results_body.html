@@ -52,6 +52,7 @@
          inStockOnly: false,
          expandedKeys: {},
          copiedKey: null,
+         zoomItem: null,
          sorts: [{ col: 'price_num', dir: 'asc' }],
          init() {
            this.groups = JSON.parse(this.$refs.data.textContent);
@@ -405,15 +406,30 @@
             <!-- Inline Raw Card Drawer (multi-open supported) -->
             <tr x-show="isExpanded('e-' + idx)" x-cloak class="bg-canvas/80">
               <td :colspan="hasPromo ? 8 : 7" class="px-5 py-3.5 border-t border-line/60">
-                <div class="flex items-start justify-between gap-4">
-                  <div class="min-w-0 flex-1 space-y-1.5">
-                    <div class="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.04em] text-muted">
-                      <span x-text="r.supplier"></span>
-                      <span class="text-faint">·</span>
-                      <span>RAW CARD</span>
+                <div class="flex items-stretch justify-between gap-4">
+                  <div class="flex items-stretch gap-4 min-w-0 flex-1">
+                    <button type="button" x-show="r.image_url"
+                            @click.stop="zoomItem = { src: r.image_url, title: r.display_item || r.raw_item, supplier: r.supplier, meta: [r.price, r.unit_display, r.expiry].filter(x => x && x !== '-').join(' · ') }"
+                            class="group relative shrink-0 w-28 min-h-[84px] max-h-[164px] rounded-[8px] border border-line bg-surface p-1.5 overflow-hidden flex items-center justify-center hover:border-line-strong t-surface cursor-zoom-in">
+                      <img :src="r.image_url" :alt="r.display_item || r.raw_item" loading="lazy"
+                           @error="$el.parentElement.style.display='none'"
+                           class="max-h-full max-w-full object-contain transition-transform duration-200 group-hover:scale-[1.03]">
+                      <span class="pointer-events-none absolute bottom-1.5 right-1.5 h-5 w-5 rounded-[5px] bg-canvas/90 border border-line text-ink flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+                        <svg class="w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <circle cx="7" cy="7" r="4.5"/>
+                          <path d="M10.5 10.5L14 14M7 5v4M5 7h4"/>
+                        </svg>
+                      </span>
+                    </button>
+                    <div class="min-w-0 flex-1 space-y-1.5 py-0.5">
+                      <div class="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.04em] text-muted">
+                        <span x-text="r.supplier"></span>
+                        <span class="text-faint">·</span>
+                        <span>RAW CARD</span>
+                      </div>
+                      <pre class="font-mono text-[11px] text-body whitespace-pre-wrap break-words leading-relaxed select-text"
+                           x-text="r.raw_text || r.raw_item"></pre>
                     </div>
-                    <pre class="font-mono text-[11px] text-body whitespace-pre-wrap break-words leading-relaxed select-text"
-                         x-text="r.raw_text || r.raw_item"></pre>
                   </div>
                   <button type="button"
                           @click.stop="copyRaw('e-' + idx, r.raw_text || r.raw_item)"
@@ -500,15 +516,30 @@
             <!-- Inline Raw Card Drawer (multi-open supported) -->
             <tr x-show="isExpanded('v-' + idx)" x-cloak class="bg-canvas/80">
               <td :colspan="hasPromo ? 8 : 7" class="px-5 py-3.5 border-t border-line/60">
-                <div class="flex items-start justify-between gap-4">
-                  <div class="min-w-0 flex-1 space-y-1.5">
-                    <div class="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.04em] text-muted">
-                      <span x-text="r.supplier"></span>
-                      <span class="text-faint">·</span>
-                      <span>RAW CARD</span>
+                <div class="flex items-stretch justify-between gap-4">
+                  <div class="flex items-stretch gap-4 min-w-0 flex-1">
+                    <button type="button" x-show="r.image_url"
+                            @click.stop="zoomItem = { src: r.image_url, title: r.display_item || r.raw_item, supplier: r.supplier, meta: [r.price, r.unit_display, r.expiry].filter(x => x && x !== '-').join(' · ') }"
+                            class="group relative shrink-0 w-28 min-h-[84px] max-h-[164px] rounded-[8px] border border-line bg-surface p-1.5 overflow-hidden flex items-center justify-center hover:border-line-strong t-surface cursor-zoom-in">
+                      <img :src="r.image_url" :alt="r.display_item || r.raw_item" loading="lazy"
+                           @error="$el.parentElement.style.display='none'"
+                           class="max-h-full max-w-full object-contain transition-transform duration-200 group-hover:scale-[1.03]">
+                      <span class="pointer-events-none absolute bottom-1.5 right-1.5 h-5 w-5 rounded-[5px] bg-canvas/90 border border-line text-ink flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+                        <svg class="w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <circle cx="7" cy="7" r="4.5"/>
+                          <path d="M10.5 10.5L14 14M7 5v4M5 7h4"/>
+                        </svg>
+                      </span>
+                    </button>
+                    <div class="min-w-0 flex-1 space-y-1.5 py-0.5">
+                      <div class="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.04em] text-muted">
+                        <span x-text="r.supplier"></span>
+                        <span class="text-faint">·</span>
+                        <span>RAW CARD</span>
+                      </div>
+                      <pre class="font-mono text-[11px] text-body whitespace-pre-wrap break-words leading-relaxed select-text"
+                           x-text="r.raw_text || r.raw_item"></pre>
                     </div>
-                    <pre class="font-mono text-[11px] text-body whitespace-pre-wrap break-words leading-relaxed select-text"
-                         x-text="r.raw_text || r.raw_item"></pre>
                   </div>
                   <button type="button"
                           @click.stop="copyRaw('v-' + idx, r.raw_text || r.raw_item)"
@@ -553,6 +584,46 @@
         {{ t.clear_filters }}
       </button>
     </div>
+
+    <!-- In-App Product Image Lightbox Modal -->
+    <template x-teleport="body">
+      <div x-show="zoomItem" x-cloak
+           @keydown.window.escape="zoomItem = null"
+           @click="zoomItem = null"
+           x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-200"
+           x-transition:enter-start="opacity-0"
+           x-transition:enter-end="opacity-100"
+           x-transition:leave="transition ease-in duration-150"
+           x-transition:leave-start="opacity-100"
+           x-transition:leave-end="opacity-0"
+           class="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-center justify-center p-6 cursor-zoom-out">
+        <div @click.stop
+             x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-220"
+             x-transition:enter-start="opacity-0 scale-95 translate-y-2"
+             x-transition:enter-end="opacity-100 scale-100 translate-y-0"
+             x-transition:leave="transition ease-in duration-150"
+             x-transition:leave-start="opacity-100 scale-100"
+             x-transition:leave-end="opacity-0 scale-95"
+             class="relative max-w-[680px] w-full rounded-[14px] border border-line bg-surface shadow-[0_24px_60px_rgba(0,0,0,0.45)] overflow-hidden cursor-default">
+          <div class="flex items-center justify-between gap-3 px-4 py-3 border-b border-line">
+            <div class="min-w-0">
+              <div class="text-[13px] font-semibold text-ink truncate" x-text="zoomItem?.title"></div>
+              <div class="font-mono text-[11px] text-muted truncate" x-text="[zoomItem?.supplier, zoomItem?.meta].filter(Boolean).join(' · ')"></div>
+            </div>
+            <button type="button" @click="zoomItem = null" aria-label="Close preview"
+                    class="h-7 w-7 shrink-0 rounded-[6px] border border-line bg-canvas text-muted hover:text-ink hover:border-line-strong flex items-center justify-center t-surface cursor-pointer">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5">
+                <path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/>
+              </svg>
+            </button>
+          </div>
+          <div class="bg-canvas p-6 flex items-center justify-center max-h-[72vh]">
+            <img :src="zoomItem?.src" :alt="zoomItem?.title"
+                 class="max-h-[64vh] max-w-full object-contain rounded-[6px]">
+          </div>
+        </div>
+      </div>
+    </template>
   </div>
   {% endif %}
 

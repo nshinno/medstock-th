@@ -118,16 +118,34 @@ To stop the app, press `Ctrl + C` in the Terminal.
 
 ## Optional — Recording Custom Selectors for a Supplier
 
-If a supplier's search box or product list needs custom selectors after you log in:
+If a supplier portal changes its layout (or you add a new supplier), record its search flow once:
 
 ```bash
 python scripts/codegen.py
 ```
 
-1. Pick one supplier from the menu.
-2. Search for a medicine in the opened window (do **not** click cart, checkout, or order).
-3. Close the browser window — the recording is saved to `recordings/<supplier_id>.py`.
-4. Copy the search steps and product card selector into `src/medstock/suppliers/<supplier_id>.py`.
+Select the supplier, type a medicine name and press **Enter** (wait for the results list — do **not** click into a single product), then close the browser. Your session and adapter (`src/medstock/suppliers/<id>.py`) are generated automatically; restart `fastapi dev` to load it.
+
+---
+
+## Optional — Supabase Cache, THIS Terminology & Voice Commands
+
+1. **Supabase PostgreSQL (Fast Cached Search, Stock & History):**
+   Create a free project in **Southeast Asia (Singapore)**, copy the **Session pooler** URI, and save it in a local `.env` file (gitignored):
+   ```env
+   DATABASE_URL=postgresql://postgres.<project-ref>:<password>@aws-1-ap-southeast-1.pooler.supabase.com:5432/postgres
+   ```
+   Then run `python scripts/sync_catalog.py --limit 10` to verify preflight checks and sync.
+2. **Official THIS (TMT + TTMT) Autocomplete:**
+   Extract the official Thai Medicines Terminology (`TMTRF*`) and Herbal (`MasterTTMT*.xls`) files into `data/reference/`, then build the local SQLite + Supabase index:
+   ```bash
+   python scripts/build_tmt_index.py
+   ```
+3. **Thai/English Voice Commands (`paxa-poopeyasr-50m`):**
+   Accept the gated model terms at [huggingface.co/paxalabs/paxa-poopeyasr-50m](https://huggingface.co/paxalabs/paxa-poopeyasr-50m) and authenticate once:
+   ```bash
+   hf auth login
+   ```
 
 ---
 
@@ -135,7 +153,7 @@ python scripts/codegen.py
 
 | Problem | Fix |
 |---|---|
-| **`Login expired` warning in the UI** | Re-run `python scripts/login_setup.py` and sign in to that supplier again. |
+| **`Sign-in expired` warning in the UI** | Click **Sign in again** directly in the sidebar or warning banner (or re-run `python scripts/login_setup.py`). |
 | **`Ollama offline` in the right panel** | Open the Ollama app (or run `ollama serve`), then click the **Refresh (↻)** button next to the model dropdown. |
 | **`fastapi: command not found` or `please install fastapi[standard]`** | Make sure you ran `conda activate medstock-th` and `pip install -r requirements.txt`. |
 | **Raw `{% if suppliers %}` text appears in the browser** | Do not open `index.html` directly from Finder/Explorer. Always start `fastapi dev src/medstock/web/app.py` and open `http://127.0.0.1:8000`. |

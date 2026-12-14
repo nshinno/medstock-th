@@ -153,8 +153,10 @@ flowchart LR
 | `src/medstock/collector.py` | Headless async Playwright runner. Registers `_safety_blocker` on every context (blocks `/cart`, `/order`, `/checkout`, `/buy` and non-allowlisted non-`GET` requests). Exposes `search_all()`, `preflight_check()`, and `sync_supplier_batch()` with human delay jitter. |
 | `src/medstock/search_utils.py` | Pure-Python deterministic search logic: `build_search_tiers()` (3-tier fallback), `is_relevant()` (drops default-catalog noise), `dedup_key()` (composite dedup), and `classify_match()` (`exact_match` vs `variant_match` with strict formulation safety). |
 | `src/medstock/parsing.py` | Bilingual regex parser (`parse_listing()`) extracting `price` (`฿` suffix), `price_num`, `stock`, `unit`, `expiry`, `expiry_key`, `lot`, `generic`, `brand`, `dosage_form`, `promo`, and `raw_text`. Also provides `extract_dosage_form()`, `extract_brand_fallback()`, and display-only `clean_display_title()`. |
-| `src/medstock/catalog.py` | Fast autocomplete engine (`suggest_rich()`, `did_you_mean()`). Reads `data/catalog/StockBal_MinMax.xlsx` via stdlib `zipfile`/`xml.etree` and blends it with local SQLite FTS5 (`data/cache/tmt_index.db`) or Supabase `this_medicine_terminology`. |
-| `src/medstock/llm.py` | Async `httpx` client for local Ollama (`list_models()`, `ask()`). Sends strictly the active comparison snapshot in the prompt so AI answers stay grounded in real scraped prices. |
+| `src/medstock/catalog.py` | Fast autocomplete engine (`suggest_rich()`, `did_you_mean()`) and Excel stock sheet parser (`parse_stock_sheet_bytes()`, `load_stock_records()`). Blends `data/catalog/StockBal_MinMax.xlsx` with local SQLite FTS5 (`tmt_index.db`) or Supabase `this_medicine_terminology`. |
+| `src/medstock/agent.py` | Deterministic grounding engine (`build_grounded_context()`). Pre-computes exact lowest in-stock prices, short-expiry alerts, live `pharmacy_stock` Out/Low/Flagged counts, and official THIS TMT references before invoking Ollama — preventing arithmetic and clinical hallucination. |
+| `src/medstock/llm.py` | Low-temperature (`0.15`), multi-turn async `httpx` client for local Ollama (`list_models()`, `ask()`), consuming verified fact blocks from `agent.py` with strict anti-hallucination and Staff price-redaction rules. |
+| `src/medstock/voice.py` | Local Thai/English voice-to-text module powered by `paxalabs/paxa-poopeyasr-50m` (`weights="int8"`, lazy-loaded) with sanitized pharmacy word boosting (`transcribe_wav_bytes()`). |
 
 ---
 
@@ -174,18 +176,20 @@ flowchart LR
 
 | File | Role |
 |---|---|
-| `src/medstock/web/app.py` | FastAPI application & route handlers: `/` (shell), `/lang/{lang}` (cookie switch), `/api/search` (cached DB + live fallback), `/api/suggest` (autocomplete JSON), `/api/suppliers/check` (live preflight), `/api/suppliers/{sid}/login{,/save,/cancel}` (in-UI Chrome sign-in), `/api/history*`, `/api/session/new`, `/api/models`, `/api/chat`. |
+| `src/medstock/web/app.py` | FastAPI application & route handlers: `/` (shell), `/login`, `/api/auth/*` (signed `HttpOnly` cookie RBAC), `/lang/{lang}`, `/api/search`, `/api/suggest`, `/api/stock/*`, `/api/suppliers/*`, `/api/voice/transcribe`, `/api/history*`, `/api/session/new`, `/api/models`, `/api/chat*`. |
 | `src/medstock/web/i18n.py` | Complete `EN` / `TH` UI copy dictionary, `localize_unit()`, `localize_form()`, and cookie language resolver. |
-| `src/medstock/web/templates/index.html` | 3-pane workspace shell (collapsible left Suppliers/History rail, wide `1260px` center Search & Assistant pane, collapsible right Summary inspector), Alpine.js state, autocomplete dropdown, and pharmacy ECG loader. |
+| `src/medstock/web/templates/index.html` | 3-pane workspace shell (collapsible left Suppliers/History rail, wide `1260px` center Search/Stock/Assistant pane, collapsible right Summary inspector), role menu, autocomplete dropdown, voice mic button, quick prompts, and pharmacy ECG loader. |
+| `src/medstock/web/templates/login.html` | Standalone Light/Dark sign-in page with architectural dot-grid background, Remember Me (30-day vs session cookie), password toggle, and loading animations. |
+| `src/medstock/web/templates/partials/stock.html` | Dedicated **Pharmacy Stock & Reorder** table: `All/Out/Low/Flagged` pills, Unit filter, sortable columns, zero-jump inline `−`/`+` qty & Flag SVG icon, Excel import, and 1-click / multi-select Compare. |
 | `src/medstock/web/templates/partials/results.html` | HTMX response wrapper that renders `results_body.html` plus out-of-band (`hx-swap-oob`) updates for `#supplier-rail`, `#supplier-count`, `#history-rail`, `#assistant-context`, and `#inspector-snapshot`. |
-| `src/medstock/web/templates/partials/results_body.html` | Interactive comparison table: per-medicine tabs, Dosage Form quick pills, Supplier & Unit checkbox popovers, multi-column sorting, multi-row expandable inline **Raw Card** drawers with 1-click Copy, "Did you mean" recovery chips, and raw verification inspector. |
+| `src/medstock/web/templates/partials/results_body.html` | Interactive comparison table: per-medicine tabs, Dosage Form quick pills, Supplier & Unit checkbox popovers, multi-column sorting, short-expiry risk badges, multi-row expandable inline **Raw Card** drawers, "Did you mean" recovery chips, and raw verification inspector. |
 | `src/medstock/web/templates/partials/suppliers_rail.html` | Left-rail supplier list showing live status badges (`Active` / `Expired` / `Offline` / `Not linked`) and inline `Sign in` → `Save login` / `Cancel` controls. |
 | `src/medstock/web/templates/partials/history.html` | Persisted Recent Searches list with active-snapshot highlight and per-item delete (`×`). |
-| `src/medstock/web/templates/partials/chat.html` | Assistant message bubble with `marked` + `DOMPurify` Markdown table rendering and model/timing metadata. |
+| `src/medstock/web/templates/partials/chat.html` | Assistant message bubble with `marked` + `DOMPurify` Markdown table rendering, `Verified from:` grounding badges, and model/timing metadata. |
 | `src/medstock/web/templates/partials/model_select.html` | Ollama model `<select>` dropdown fragment refreshed via `/api/models`. |
 | `src/medstock/web/templates/partials/empty_results.html` | Clean workspace reset fragment returned by `POST /api/session/new`. |
 | `src/medstock/web/static/style.css` | Light & Dark theme CSS tokens, Apple-style theme switch, Markdown prose/table styling, and restrained motion keyframes. |
-| `src/medstock/web/static/app.js` | Client helpers: Lenis smooth-scroll initialization, `renderMarkdown()` (`marked` + `DOMPurify`), and HTMX scroll/event hooks. |
+| `src/medstock/web/static/app.js` | Client helpers: Lenis smooth-scroll initialization, `renderMarkdown()` (`marked` + `DOMPurify`), HTMX hooks, and pure-JS 16 kHz mono WAV recorder (`MedStockVoice`). |
 
 ---
 
@@ -209,3 +213,5 @@ data/
 | `supplier_sync_status` | Latest per-supplier sync health (`ok` / `expired` / `error`), item count, and `synced_at`. | Upserted on every preflight / sync run. |
 | `search_history` | Latest 12 searches with full JSONB snapshot (`groups`, `warnings`, `traces`). | Inserted on search, pruned to 12, cleared/deleted live from UI. |
 | `this_medicine_terminology` | 29,498 official **THIS** (TMT + TTMT) drug & herbal terms with `pg_trgm` typo indexes. | Replaced via `scripts/build_tmt_index.py` when official releases update. |
+| `pharmacy_stock` | Shop shelf balances (`sku`, `name`, `qty`, `unit`, `stock_min`, `stock_max`, `flagged`). | Seeded from `.xlsx`, edited live in the **Stock** tab. |
+| `app_users` | Role-based accounts (`owner` / `staff`) with `scrypt` salted password hashes. | Seeded on first start; authenticated via `/login`. |

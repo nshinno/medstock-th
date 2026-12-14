@@ -3,7 +3,7 @@ import re
 
 from playwright.async_api import Page
 
-from medstock.suppliers._base import _clean_item_text
+from medstock.suppliers._base import _clean_item_text, extract_card_image
 
 START_URL = "https://spdrug.com/product/list"
 SEARCH_INPUT = "#filter_product_search"
@@ -77,5 +77,8 @@ async def search(page: Page, medicine_name: str) -> list[str]:
         cells = await row.locator("td").all_inner_texts()
         formatted = _format_row(cells)
         if formatted:
+            img_url = await extract_card_image(row, page.url)
+            if img_url:
+                formatted = f"{formatted}\nIMG: {img_url}"
             items.append(formatted)
     return items

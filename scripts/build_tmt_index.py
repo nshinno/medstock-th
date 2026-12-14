@@ -100,6 +100,7 @@ def _parse_ttmt(path: Path) -> list[tuple[str, str, str, str]]:
 
 
 def build() -> None:
+    """Parse official THIS (TMT/TTMT) datasets into local SQLite FTS5 and Supabase PostgreSQL."""
     t0 = time.perf_counter()
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     tmp_db = INDEX_DB.with_suffix(".tmp")

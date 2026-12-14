@@ -101,9 +101,6 @@
         rightOpen: sessionStorage.getItem('ui_right') === '1',
         pendingApproval: false,
         authOpen: false,
-        authUser: '',
-        authPass: '',
-        authError: '',
         searching: false,
         searchElapsed: '0.0',
         searchStageIdx: 0,
@@ -111,6 +108,10 @@
         _searchTimer: null,
         sendingChat: false,
         pendingMessage: '',
+        recordingVoice: false,
+        transcribingVoice: false,
+        voiceSec: 0,
+        _voiceTimer: null,
         toast: '',
         _toastTimer: null,
         items: (window.__INITIAL_ITEMS__ && window.__INITIAL_ITEMS__.length) ? window.__INITIAL_ITEMS__ : [{ name: '', suggestions: [], activeIdx: -1, open: false }],
@@ -213,22 +214,48 @@
             if (form) form.requestSubmit();
           });
         },
-        async submitAuth() {
-          this.authError = '';
-          const body = new URLSearchParams({ username: this.authUser, password: this.authPass });
-          const res = await fetch('/api/auth/login', { method: 'POST', body });
-          const data = await res.json();
-          if (data.ok) {
-            window.location.reload();
-          } else {
-            this.authError = data.error || '{{ t.invalid_login }}';
-          }
-        },
         approveRefresh() {
           this.pendingApproval = false;
           this.tab = 'search';
           const form = document.getElementById('search-form');
           if (form) form.requestSubmit();
+        },
+        async toggleVoice() {
+          if (this.transcribingVoice || this.sendingChat) return;
+          if (!this.recordingVoice) {
+            try {
+              await window.MedStockVoice.start();
+              this.recordingVoice = true;
+              this.voiceSec = 0;
+              clearInterval(this._voiceTimer);
+              this._voiceTimer = setInterval(() => { this.voiceSec += 1; }, 1000);
+            } catch (e) {
+              this.notify('Microphone permission denied or unavailable.');
+            }
+            return;
+          }
+          clearInterval(this._voiceTimer);
+          this.recordingVoice = false;
+          this.transcribingVoice = true;
+          try {
+            const wav = await window.MedStockVoice.stop();
+            const fd = new FormData();
+            fd.append('audio', wav, 'voice.wav');
+            const res = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
+            const data = await res.json();
+            if (data.ok && data.text) {
+              const inp = document.querySelector('#chat-form input[name=message]');
+              if (inp) {
+                inp.value = (inp.value ? inp.value + ' ' : '') + data.text;
+                inp.focus();
+              }
+            } else {
+              this.notify(data.error || 'Could not recognize speech.');
+            }
+          } catch (e) {
+            this.notify('Voice transcription failed.');
+          }
+          this.transcribingVoice = false;
         }
       }"
       @keydown.window.meta.enter="if (pendingApproval) { $event.preventDefault(); approveRefresh(); }"
@@ -740,9 +767,27 @@
               </svg>
             </button>
             <input name="message" required autocomplete="off"
-                   :disabled="sendingChat"
-                   :placeholder="sendingChat ? '{{ t.waiting_ollama }}' : '{{ t.ask_placeholder }}'"
+                   :disabled="sendingChat || transcribingVoice"
+                   :placeholder="transcribingVoice ? '{{ t.voice_transcribing }}' : (sendingChat ? '{{ t.waiting_ollama }}' : '{{ t.ask_placeholder }}')"
                    class="flex-1 h-9 rounded-[6px] border border-line bg-canvas px-3 text-[14px] text-ink placeholder:text-faint focus:border-accent disabled:opacity-60 t-surface">
+            <button type="button"
+                    @click="toggleVoice()"
+                    :disabled="sendingChat || transcribingVoice"
+                    :title="recordingVoice ? '{{ t.voice_stop }}' : '{{ t.voice_start }}'"
+                    :aria-label="recordingVoice ? '{{ t.voice_stop }}' : '{{ t.voice_start }}'"
+                    :class="recordingVoice ? 'border-danger/60 bg-danger/10 text-danger px-2.5' : 'border-line bg-canvas text-muted hover:text-ink hover:border-line-strong w-9'"
+                    class="h-9 shrink-0 rounded-[6px] border inline-flex items-center justify-center gap-1.5 disabled:opacity-50 t-surface cursor-pointer">
+              <svg x-show="transcribingVoice" x-cloak class="w-3.5 h-3.5 animate-spin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75">
+                <circle cx="8" cy="8" r="6" class="opacity-25"/>
+                <path d="M14 8a6 6 0 0 0-6-6"/>
+              </svg>
+              <span x-show="recordingVoice && !transcribingVoice" x-cloak class="h-2 w-2 rounded-full bg-danger animate-pulse"></span>
+              <span x-show="recordingVoice && !transcribingVoice" x-cloak class="font-mono text-[11px] tabular" x-text="`0:${String(voiceSec).padStart(2, '0')}`"></span>
+              <svg x-show="!recordingVoice && !transcribingVoice" class="w-4 h-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="7" y="2.5" width="6" height="9.5" rx="3"/>
+                <path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5M7.5 17.5h5"/>
+              </svg>
+            </button>
             <button type="submit"
                     :disabled="sendingChat"
                     class="h-9 px-4 rounded-[6px] bg-ink text-on-primary text-[13px] font-medium hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-2 t-surface cursor-pointer">
@@ -828,6 +873,6 @@
   window.__INITIAL_ITEMS__ = {{ (snapshot.query.split(', ') if snapshot.query else [])|map('trim')|select|list|tojson }}.map(name => ({ name, suggestions: [], activeIdx: -1, open: false }));
 </script>
 <script src="/static/vendor/lenis.min.js"></script>
-<script src="/static/app.js?v=2"></script>
+<script src="/static/app.js?v=3"></script>
 </body>
 </html>
