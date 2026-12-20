@@ -1,35 +1,27 @@
 {% include "partials/results_body.html" %}
+{% set ok_cnt = suppliers|selectattr('state', 'equalto', 'ok')|list|length %}
+{% set total_cnt = suppliers|length %}
 
-<!-- Out-of-band update: Left Rail Supplier Statuses -->
-<span id="supplier-count" hx-swap-oob="true" class="font-mono text-[11px] text-muted">{{ suppliers|selectattr('state', 'equalto', 'ok')|list|length }}/{{ suppliers|length }}</span>
-<ul id="supplier-rail" hx-swap-oob="true" class="space-y-0.5">
+<!-- Out-of-band update: Supplier Connections Modal + Sidebar Footer Counter -->
+<span id="supplier-count" hx-swap-oob="true"
+      class="shrink-0 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] leading-none
+        {% if ok_cnt == total_cnt and total_cnt > 0 %}border-accent/30 bg-accent/10 text-accent
+        {% else %}border-line bg-surface text-muted{% endif %}">{{ ok_cnt }}/{{ total_cnt }}</span>
+<ul id="supplier-rail" hx-swap-oob="true" class="space-y-1.5">
   {% include "partials/suppliers_rail.html" %}
 </ul>
 
-<!-- Out-of-band update: Left Rail Session History -->
+<!-- Out-of-band update: Left Sidebar Session History -->
 <div id="history-rail" hx-swap-oob="true" class="space-y-1">
   {% include "partials/history.html" %}
 </div>
 
-<!-- Out-of-band update: Assistant Active Snapshot Banner -->
-<div id="assistant-context" hx-swap-oob="true" class="flex items-center justify-between gap-3 rounded-[8px] border border-line bg-surface px-3.5 py-2 text-[12px] t-surface">
+<!-- Out-of-band update: Assistant Contextual Pill -->
+<div id="assistant-context" hx-swap-oob="true" class="flex items-center justify-between gap-3 rounded-[9px] border border-line bg-surface card-surface px-3.5 py-2 text-[12px]">
   <div class="flex items-center gap-2 min-w-0">
-    <span class="h-1.5 w-1.5 rounded-full bg-success shrink-0"></span>
+    <span class="h-1.5 w-1.5 rounded-full bg-accent shrink-0" aria-hidden="true"></span>
     <span class="text-muted shrink-0">{{ t.reading_snapshot }}</span>
     <span class="font-medium text-ink truncate">{{ snapshot.query }}</span>
   </div>
-  <span class="font-mono text-[11px] text-muted shrink-0">{{ snapshot.rows|length }} {{ t.items_suffix }} · {{ snapshot.timestamp }}</span>
-</div>
-
-<div id="inspector-snapshot" hx-swap-oob="true" class="p-4 border-b border-line space-y-2.5">
-  <div class="flex items-center justify-between">
-    <span class="text-[12px] font-medium text-muted">{{ t.live_snapshot }}</span>
-    <span class="font-mono text-[11px] text-faint">{{ snapshot.timestamp }}</span>
-  </div>
-  <div class="rounded-[8px] border border-line bg-surface p-3 space-y-2 text-[12px]">
-    <div class="flex justify-between gap-2"><span class="text-muted">{{ t.query }}</span><span class="font-medium text-ink text-right truncate">{{ snapshot.query }}</span></div>
-    <div class="flex justify-between"><span class="text-muted">{{ t.listings }}</span><span class="font-mono text-ink">{{ snapshot.rows|length }}</span></div>
-    <div class="flex justify-between"><span class="text-muted">{{ t.in_stock_count }}</span><span class="font-mono text-success">{{ snapshot.rows|selectattr('stock', 'equalto', 'In stock')|list|length }}</span></div>
-    <div class="flex justify-between"><span class="text-muted">{{ t.time_taken }}</span><span class="font-mono text-ink">{{ '%.1f'|format((snapshot.duration_ms or 0) / 1000) }} {{ t.sec_unit }}</span></div>
-  </div>
+  <span class="font-mono text-[11px] text-muted shrink-0">{{ snapshot.rows|length }} {{ t.items_suffix }}</span>
 </div>

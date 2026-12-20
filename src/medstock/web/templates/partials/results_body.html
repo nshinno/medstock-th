@@ -1,4 +1,4 @@
-{# Decision-first pharmacy comparison table: Type pills, Supplier & Unit filters, Brand column, Lowest-price cue. #}
+{# Decision-first pharmacy comparison table: Type pills, Supplier & Unit filters, Lowest-price cue, sticky header, stable drawers. #}
 <div class="space-y-4 animate-enter">
 
   <!-- Supplier Warnings / Auth Expired -->
@@ -10,7 +10,7 @@
         <span class="mt-1.5 h-2 w-2 rounded-full shrink-0
           {% if w.status == 'AUTH_EXPIRED' %}bg-warn
           {% elif w.status == 'NO_RESULTS' %}bg-muted
-          {% else %}bg-danger{% endif %}"></span>
+          {% else %}bg-danger{% endif %}" aria-hidden="true"></span>
         <div class="min-w-0">
           <span class="font-medium text-ink">
             {% if w.status == "AUTH_EXPIRED" %}{{ t.login_expired }} · {% endif %}{{ w.supplier }}
@@ -25,8 +25,8 @@
               hx-target="#supplier-rail"
               hx-swap="innerHTML"
               hx-disabled-elt="this"
-              @click="leftOpen = true; sessionStorage.setItem('ui_left', '1')"
-              hx-on::after-request="Alpine.$data(document.getElementById('app-shell')).notify('{{ t.toast_login_opened }}')"
+              @click="suppliersOpen = true"
+              hx-on::after-request="Alpine.$data(document.getElementById('app-shell')).notify('{{ t.toast_login_opened }}', 'info')"
               class="shrink-0 h-7 px-2.5 rounded-[6px] border text-[12px] font-medium t-surface cursor-pointer disabled:opacity-50
                 {% if w.status == 'AUTH_EXPIRED' %}border-warn/50 bg-warn/10 text-warn hover:bg-warn/20
                 {% else %}border-line bg-canvas text-ink hover:bg-subtle hover:border-line-strong{% endif %}">
@@ -58,6 +58,12 @@
            this.groups = JSON.parse(this.$refs.data.textContent);
            this.syncFacets();
          },
+         rowKey(prefix, r, fallbackIdx) {
+           return `${prefix}|${r.supplier || ''}|${r.raw_item || ''}|${r.price || ''}|${r.unit_display || ''}|${r.expiry || ''}|${r.lot || ''}|${fallbackIdx}`;
+         },
+         stableKey(prefix, r) {
+           return `${prefix}|${r.supplier || ''}|${r.raw_item || ''}|${r.price || ''}|${r.unit_display || ''}|${r.expiry || ''}|${r.lot || ''}`;
+         },
          isExpanded(key) {
            return !!this.expandedKeys[key];
          },
@@ -73,10 +79,25 @@
          get hasPromo() {
            return this.visibleRows.some(r => r.promo && r.promo !== '-');
          },
+         get hasActiveFilters() {
+           return Boolean(
+             this.filterText.trim() ||
+             this.activeForm !== 'ALL' ||
+             this.inStockOnly ||
+             this.selectedSuppliers.length !== this.supplierOptions.length ||
+             this.selectedUnits.length !== this.unitOptions.length
+           );
+         },
+         resetFilters() {
+           this.filterText = '';
+           this.inStockOnly = false;
+           this.syncFacets();
+         },
          copyRaw(key, text) {
-           navigator.clipboard?.writeText(text || '');
+           if (window.MedStockCopy) window.MedStockCopy(text || '');
+           else navigator.clipboard?.writeText(text || '');
            this.copiedKey = key;
-           setTimeout(() => { if (this.copiedKey === key) this.copiedKey = null; }, 1400);
+           setTimeout(() => { if (this.copiedKey === key) this.copiedKey = null; }, 1500);
          },
          get currentRows() {
            return (this.groups[this.activeMed] || { rows: [] }).rows;
@@ -176,22 +197,52 @@
          },
          get visibleRows() {
            return [...this.exactRows, ...this.variantRows];
+         },
+         get minExactPrice() {
+           let min = null;
+           for (const r of this.exactRows) {
+             if (r.stock === 'Out of stock') continue;
+             if (typeof r.price_num === 'number' && r.price_num > 0) {
+               if (min === null || r.price_num < min) min = r.price_num;
+             }
+           }
+           return min;
+         },
+         get bestRow() {
+           if (this.minExactPrice === null) return null;
+           return this.exactRows.find(r => r.stock !== 'Out of stock' && r.price_num === this.minExactPrice) || null;
+         },
+         get inStockStats() {
+           const rows = this.visibleRows.filter(r => r.stock === 'In stock');
+           const sups = new Set(rows.map(r => r.supplier));
+           return { rows: rows.length, suppliers: sups.size };
+         },
+         get expiryRiskStats() {
+           let urgent = 0, warn = 0;
+           for (const r of this.visibleRows) {
+             if (r.expiry_state === 'expired' || r.expiry_state === 'critical') urgent++;
+             else if (r.expiry_state === 'warn') warn++;
+           }
+           return { urgent, warn, total: urgent + warn };
+         },
+         isBestPrice(r) {
+           return this.exactRows.length > 1 && this.minExactPrice !== null && r.stock !== 'Out of stock' && r.price_num === this.minExactPrice;
          }
        }"
-       class="rounded-[12px] border border-line bg-surface t-surface">
+       class="rounded-[12px] border border-line bg-surface card-surface">
 
     <script type="application/json" x-ref="data">{{ groups|tojson }}</script>
 
     <!-- Medicine Tabs Bar -->
-    <div class="flex items-center gap-1.5 overflow-x-auto border-b border-line bg-subtle/40 px-3 py-2 rounded-t-[12px]" role="tablist">
+    <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-line bg-subtle/40 px-3 py-2 rounded-t-[12px]" role="tablist">
       <template x-for="(g, idx) in groups" :key="idx">
         <button type="button" role="tab"
                 @click="switchMed(idx)"
                 :aria-selected="(activeMed === idx).toString()"
                 :class="activeMed === idx
-                  ? 'bg-surface text-ink border-line shadow-[0_1px_1px_rgba(0,0,0,0.03)]'
+                  ? 'bg-surface text-ink border-line shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
                   : 'border-transparent text-body hover:text-ink hover:bg-subtle/70'"
-                class="h-7 px-2.5 rounded-[6px] border text-[12px] font-medium inline-flex items-center gap-2 shrink-0 t-surface cursor-pointer">
+                class="h-7 px-2.5 rounded-[7px] border text-[12px] font-medium inline-flex items-center gap-2 shrink-0 t-surface cursor-pointer">
           <span class="max-w-[180px] truncate" x-text="g.medicine"></span>
           <span class="font-mono text-[11px] text-muted" x-text="g.rows.length"></span>
         </button>
@@ -200,9 +251,10 @@
 
     <!-- Dosage Form / Type Quick Pills (separates Tablets vs Syrups vs Creams in 1 click) -->
     <div x-show="formOptions.length > 1" x-cloak
-         class="flex items-center gap-1.5 overflow-x-auto border-b border-line bg-canvas/50 px-3 py-1.5 t-surface">
+         class="flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-line bg-canvas/50 px-3 py-1.5">
       <button type="button"
               @click="activeForm = 'ALL'"
+              :aria-pressed="(activeForm === 'ALL').toString()"
               :class="activeForm === 'ALL' ? 'bg-ink text-on-primary border-ink' : 'bg-surface text-body border-line hover:text-ink hover:border-line-strong'"
               class="h-6 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 t-surface cursor-pointer">
         <span>{{ t.all_types }}</span>
@@ -211,6 +263,7 @@
       <template x-for="[formName, cnt] in formOptions" :key="formName">
         <button type="button"
                 @click="activeForm = formName"
+                :aria-pressed="(activeForm === formName).toString()"
                 :class="activeForm === formName ? 'bg-ink text-on-primary border-ink' : 'bg-surface text-body border-line hover:text-ink hover:border-line-strong'"
                 class="h-6 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 t-surface cursor-pointer">
           <span x-text="formName"></span>
@@ -220,34 +273,45 @@
     </div>
 
     <!-- Filter & Multi-Sort Toolbar -->
-    <div class="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-3 py-2 t-surface">
-      <input type="search" x-model="filterText" placeholder="{{ t.filter_placeholder }}"
-             class="h-7 flex-1 min-w-[170px] rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] text-ink placeholder:text-faint focus:border-accent t-surface">
+    <div class="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-3 py-2">
+      <div class="relative flex-1 min-w-[170px] flex items-center">
+        <input type="text" x-model="filterText" placeholder="{{ t.filter_placeholder }}"
+               class="w-full h-7 rounded-[6px] border border-line bg-canvas pl-2.5 pr-7 text-[12px] text-ink placeholder:text-faint focus:border-accent t-surface">
+        <button type="button" x-show="filterText" x-cloak @click="filterText = ''"
+                aria-label="{{ t.clear_search_input }}"
+                class="absolute right-1.5 h-5 w-5 rounded-[4px] text-muted hover:text-ink hover:bg-subtle flex items-center justify-center t-surface cursor-pointer">
+          <svg class="w-3 h-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M3 3l6 6M9 3l-6 6"/>
+          </svg>
+        </button>
+      </div>
 
       <!-- Supplier Checkbox Popover -->
       <div class="relative" @click.outside="shopMenuOpen = false">
         <button type="button" @click="shopMenuOpen = !shopMenuOpen; unitMenuOpen = false"
-                class="h-7 px-2.5 rounded-[6px] border border-line bg-canvas text-[12px] font-medium text-ink hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
+                :aria-expanded="shopMenuOpen.toString()"
+                :class="selectedSuppliers.length !== supplierOptions.length ? 'border-accent/60 bg-accent/5 text-ink' : 'border-line bg-canvas text-ink hover:border-line-strong'"
+                class="h-7 px-2.5 rounded-[6px] border text-[12px] font-medium inline-flex items-center gap-1.5 t-surface cursor-pointer">
           <span>{{ t.col_supplier }}</span>
           <span class="font-mono text-[11px] text-muted" x-text="`(${selectedSuppliers.length}/${supplierOptions.length})`"></span>
-          <svg class="w-3 h-3 text-muted" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+          <svg class="w-3 h-3 text-muted transition-transform duration-150" :class="shopMenuOpen ? 'rotate-180' : ''" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
             <path d="M3 4.5L6 7.5l3-3"/>
           </svg>
         </button>
         <div x-show="shopMenuOpen" x-cloak
-             x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-180"
+             x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-160"
              x-transition:enter-start="opacity-0 scale-95 -translate-y-1"
              x-transition:enter-end="opacity-100 scale-100 translate-y-0"
-             x-transition:leave="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-120"
+             x-transition:leave="transition ease-in duration-100"
              x-transition:leave-start="opacity-100 scale-100 translate-y-0"
              x-transition:leave-end="opacity-0 scale-95 -translate-y-1"
-             class="origin-top-left absolute left-0 mt-1.5 z-30 w-52 rounded-[8px] border border-line bg-surface p-2 shadow-[0_4px_12px_rgba(0,0,0,0.08)] space-y-1">
+             class="origin-top-left absolute left-0 mt-1.5 z-30 w-52 rounded-[9px] border border-line bg-surface p-2 shadow-[0_10px_28px_rgba(0,0,0,0.14)] space-y-1">
           <div class="flex items-center justify-between px-1.5 pb-1.5 border-b border-line font-mono text-[11px]">
             <button type="button" @click="selectedSuppliers = [...supplierOptions]" class="text-body hover:text-ink cursor-pointer">{{ t.select_all }}</button>
             <button type="button" @click="selectedSuppliers = []" class="text-body hover:text-danger cursor-pointer">{{ t.select_none }}</button>
           </div>
           <template x-for="s in supplierOptions" :key="s">
-            <label class="flex items-center gap-2 px-1.5 py-1 rounded-[6px] hover:bg-subtle text-[12px] text-ink cursor-pointer select-none">
+            <label class="flex items-center gap-2 px-1.5 py-1 rounded-[6px] hover:bg-subtle text-[12px] text-ink cursor-pointer select-none t-surface">
               <input type="checkbox" :checked="selectedSuppliers.includes(s)" @change="toggleSupplier(s)"
                      class="rounded border-line accent-accent cursor-pointer">
               <span class="truncate" x-text="s"></span>
@@ -259,27 +323,30 @@
       <!-- Unit Checkbox Popover (for apples-to-apples Foil vs Bottle comparison) -->
       <div class="relative" x-show="unitOptions.length > 1" x-cloak @click.outside="unitMenuOpen = false">
         <button type="button" @click="unitMenuOpen = !unitMenuOpen; shopMenuOpen = false"
-                class="h-7 px-2.5 rounded-[6px] border border-line bg-canvas text-[12px] font-medium text-ink hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
+                :aria-expanded="unitMenuOpen.toString()"
+                :class="selectedUnits.length !== unitOptions.length ? 'border-accent/60 bg-accent/5 text-ink' : 'border-line bg-canvas text-ink hover:border-line-strong'"
+                class="h-7 px-2.5 rounded-[6px] border text-[12px] font-medium inline-flex items-center gap-1.5 t-surface cursor-pointer">
           <span>{{ t.col_unit }}</span>
           <span class="font-mono text-[11px] text-muted" x-text="`(${selectedUnits.length}/${unitOptions.length})`"></span>
-          <svg class="w-3 h-3 text-muted" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+          <svg class="w-3 h-3 text-muted transition-transform duration-150" :class="unitMenuOpen ? 'rotate-180' : ''" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
             <path d="M3 4.5L6 7.5l3-3"/>
           </svg>
         </button>
         <div x-show="unitMenuOpen" x-cloak
-             x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-180"
+             x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-160"
              x-transition:enter-start="opacity-0 scale-95 -translate-y-1"
              x-transition:enter-end="opacity-100 scale-100 translate-y-0"
-             x-transition:leave="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-120"
+             x-transition:leave="transition ease-in duration-100"
              x-transition:leave-start="opacity-100 scale-100 translate-y-0"
              x-transition:leave-end="opacity-0 scale-95 -translate-y-1"
-             class="origin-top-left absolute left-0 mt-1.5 z-30 w-52 max-h-60 overflow-y-auto rounded-[8px] border border-line bg-surface p-2 shadow-[0_4px_12px_rgba(0,0,0,0.08)] space-y-1">
+             data-lenis-prevent
+             class="origin-top-left absolute left-0 mt-1.5 z-30 w-52 max-h-60 overflow-y-auto rounded-[9px] border border-line bg-surface p-2 shadow-[0_10px_28px_rgba(0,0,0,0.14)] space-y-1">
           <div class="flex items-center justify-between px-1.5 pb-1.5 border-b border-line font-mono text-[11px]">
             <button type="button" @click="selectedUnits = [...unitOptions]" class="text-body hover:text-ink cursor-pointer">{{ t.select_all }}</button>
             <button type="button" @click="selectedUnits = []" class="text-body hover:text-danger cursor-pointer">{{ t.select_none }}</button>
           </div>
           <template x-for="u in unitOptions" :key="u">
-            <label class="flex items-center gap-2 px-1.5 py-1 rounded-[6px] hover:bg-subtle text-[12px] text-ink cursor-pointer select-none">
+            <label class="flex items-center gap-2 px-1.5 py-1 rounded-[6px] hover:bg-subtle text-[12px] text-ink cursor-pointer select-none t-surface">
               <input type="checkbox" :checked="selectedUnits.includes(u)" @change="toggleUnit(u)"
                      class="rounded border-line accent-accent cursor-pointer">
               <span class="truncate font-mono text-[11px]" x-text="u"></span>
@@ -289,30 +356,83 @@
       </div>
 
       <button type="button" @click="inStockOnly = !inStockOnly"
-              :class="inStockOnly ? 'bg-ink text-on-primary border-ink' : 'bg-canvas text-body border-line hover:text-ink'"
+              :aria-pressed="inStockOnly.toString()"
+              :class="inStockOnly ? 'bg-ink text-on-primary border-ink' : 'bg-canvas text-body border-line hover:text-ink hover:border-line-strong'"
               class="h-7 px-2.5 rounded-[6px] border text-[12px] font-medium t-surface cursor-pointer">
         {{ t.in_stock_only }}
       </button>
 
+      <button type="button" x-show="hasActiveFilters" x-cloak
+              @click="resetFilters()"
+              class="h-7 px-2 rounded-[6px] border border-line bg-canvas font-mono text-[11px] text-muted hover:text-ink hover:border-line-strong t-surface cursor-pointer">
+        {{ t.clear_filters }}
+      </button>
+
       <button type="button" x-show="sorts.length > 1" x-cloak
               @click="sorts = [{ col: 'price_num', dir: 'asc' }]"
-              class="h-7 px-2 rounded-[6px] border border-line bg-canvas font-mono text-[11px] text-muted hover:text-ink t-surface cursor-pointer">
+              class="h-7 px-2 rounded-[6px] border border-line bg-canvas font-mono text-[11px] text-muted hover:text-ink hover:border-line-strong t-surface cursor-pointer">
         {{ t.reset_sort }}
       </button>
 
       <button type="button" x-show="expandedCount > 1" x-cloak
               @click="collapseAll()"
-              class="h-7 px-2 rounded-[6px] border border-line bg-canvas font-mono text-[11px] text-muted hover:text-ink t-surface cursor-pointer">
+              class="h-7 px-2 rounded-[6px] border border-line bg-canvas font-mono text-[11px] text-muted hover:text-ink hover:border-line-strong t-surface cursor-pointer">
         {{ t.collapse_all }}
       </button>
 
-      <span class="font-mono text-[11px] text-muted ml-auto" x-text="`${visibleRows.length} / ${currentRows.length}`"></span>
+      <span class="font-mono text-[11px] text-muted ml-auto tabular" x-text="`${visibleRows.length} / ${currentRows.length}`"></span>
+    </div>
+
+    <!-- Quick Comparison Summary Strip (1-second decision glance) -->
+    <div x-show="visibleRows.length > 0" x-cloak
+         class="grid grid-cols-1 sm:grid-cols-3 gap-2 border-b border-line bg-canvas/50 px-3 py-2.5">
+      <div class="rounded-[9px] border border-line bg-surface card-surface px-3 py-2 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="font-mono text-[10px] uppercase tracking-[0.04em] text-muted">{{ t.summary_best_price }}</div>
+          {% if can_see_price %}
+          <div class="mt-0.5 flex items-baseline gap-1.5 min-w-0">
+            <span class="font-mono text-[15px] font-semibold text-accent tabular" x-text="bestRow ? bestRow.price : '-'"></span>
+            <span x-show="bestRow && bestRow.unit_display && bestRow.unit_display !== '-'" class="font-mono text-[11px] text-muted truncate" x-text="`/ ${bestRow?.unit_display}`"></span>
+          </div>
+          {% else %}
+          <div class="mt-0.5 text-[12px] font-medium text-muted">{{ t.summary_no_price }}</div>
+          {% endif %}
+        </div>
+        {% if can_see_price %}
+        <span x-show="bestRow" class="shrink-0 max-w-[120px] truncate rounded-[5px] border border-accent/30 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent" x-text="bestRow?.supplier"></span>
+        {% endif %}
+      </div>
+
+      <div class="rounded-[9px] border border-line bg-surface card-surface px-3 py-2 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="font-mono text-[10px] uppercase tracking-[0.04em] text-muted">{{ t.summary_in_stock }}</div>
+          <div class="mt-0.5 flex items-baseline gap-1.5">
+            <span class="font-mono text-[15px] font-semibold text-ink tabular" x-text="`${inStockStats.suppliers}/${supplierOptions.length}`"></span>
+            <span class="text-[11px] text-muted">{{ t.summary_suppliers_unit }}</span>
+          </div>
+        </div>
+        <span class="shrink-0 rounded-[5px] border border-line bg-canvas px-2 py-0.5 font-mono text-[11px] text-body tabular" x-text="`${inStockStats.rows} {{ t.items_suffix }}`"></span>
+      </div>
+
+      <div class="rounded-[9px] border border-line bg-surface card-surface px-3 py-2 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="font-mono text-[10px] uppercase tracking-[0.04em] text-muted">{{ t.summary_expiry_risk }}</div>
+          <div class="mt-0.5 text-[12px] font-medium truncate"
+               :class="expiryRiskStats.urgent > 0 ? 'text-danger' : (expiryRiskStats.warn > 0 ? 'text-warn' : 'text-success')">
+            <span x-show="expiryRiskStats.total === 0">{{ t.summary_expiry_ok }}</span>
+            <span x-show="expiryRiskStats.total > 0" class="font-mono text-[14px] font-semibold tabular" x-text="`${expiryRiskStats.total} {{ t.items_suffix }}`"></span>
+          </div>
+        </div>
+        <span class="h-2 w-2 rounded-full shrink-0"
+              :class="expiryRiskStats.urgent > 0 ? 'bg-danger' : (expiryRiskStats.warn > 0 ? 'bg-warn' : 'bg-success')"
+              aria-hidden="true"></span>
+      </div>
     </div>
 
     <!-- Comparison Table (Spacious Decision-First Layout) -->
     <div x-show="visibleRows.length > 0" class="overflow-x-auto rounded-b-[12px]">
       <table class="w-full text-left border-collapse">
-        <thead>
+        <thead class="sticky top-0 z-10 bg-surface/95 backdrop-blur-sm">
           <tr class="border-b border-line bg-subtle/40 font-mono text-[11px] font-medium uppercase tracking-[0.04em] text-muted select-none">
             <th @click="toggleSort('raw_item')" class="px-4 py-3 min-w-[280px] cursor-pointer hover:text-ink t-surface">
               <span>{{ t.col_item }}</span>
@@ -347,16 +467,20 @@
             <th x-show="hasPromo" class="px-4 py-3 min-w-[120px]">{{ t.col_promo }}</th>
           </tr>
         </thead>
-        <template x-for="(r, idx) in exactRows" :key="'e-' + idx">
+        <template x-for="(r, idx) in exactRows" :key="rowKey('e', r, idx)">
           <tbody class="border-b border-line text-[13px]">
-            <tr @click="toggleExpand('e-' + idx)"
-                :class="isExpanded('e-' + idx) ? 'bg-subtle/50' : 'hover:bg-subtle/40'"
+            <tr tabindex="0"
+                @click="toggleExpand(stableKey('e', r))"
+                @keydown.enter.prevent="toggleExpand(stableKey('e', r))"
+                @keydown.space.prevent="toggleExpand(stableKey('e', r))"
+                :aria-expanded="isExpanded(stableKey('e', r)).toString()"
+                :class="isExpanded(stableKey('e', r)) ? 'bg-subtle/60' : 'hover:bg-subtle/40'"
                 class="align-top t-surface cursor-pointer select-none">
               <td class="px-4 py-3.5">
                 <div class="flex items-start gap-2.5">
                   <svg class="w-3 h-3 mt-1 text-faint shrink-0 transition-transform duration-150"
-                       :class="isExpanded('e-' + idx) ? 'rotate-90 text-ink' : ''"
-                       viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+                       :class="isExpanded(stableKey('e', r)) ? 'rotate-90 text-ink' : ''"
+                       viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                     <path d="M4.5 2.5L8 6l-3.5 3.5"/>
                   </svg>
                   <div class="min-w-0">
@@ -373,7 +497,15 @@
               </td>
               {% if can_see_price %}
               <td class="px-4 py-3.5 text-right whitespace-nowrap">
-                <span class="font-mono text-[13px] font-semibold text-ink tabular" x-text="r.price"></span>
+                <div class="inline-flex flex-col items-end gap-1">
+                  <span class="font-mono text-[13px] font-semibold tabular"
+                        :class="isBestPrice(r) ? 'text-success' : 'text-ink'"
+                        x-text="r.price"></span>
+                  <span x-show="isBestPrice(r)" x-cloak
+                        class="rounded-[4px] border border-success/40 bg-success/10 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-success">
+                    {{ t.best_price_badge }}
+                  </span>
+                </div>
               </td>
               {% endif %}
               <td class="px-4 py-3.5 font-mono text-[12px] whitespace-nowrap"
@@ -385,7 +517,7 @@
                 <span class="inline-flex items-center gap-1.5 text-[12px] font-medium"
                       :class="r.stock === 'Out of stock' ? 'text-danger' : r.stock === 'Low stock' ? 'text-warn' : r.stock === 'In stock' ? 'text-ink' : 'text-muted'">
                   <span class="h-1.5 w-1.5 rounded-full shrink-0"
-                        :class="r.stock === 'In stock' ? 'bg-success' : r.stock === 'Low stock' ? 'bg-warn' : r.stock === 'Out of stock' ? 'bg-danger' : 'bg-faint'"></span>
+                        :class="r.stock === 'In stock' ? 'bg-success' : r.stock === 'Low stock' ? 'bg-warn' : r.stock === 'Out of stock' ? 'bg-danger' : 'bg-faint'" aria-hidden="true"></span>
                   <span x-text="r.stock_label"></span>
                 </span>
               </td>
@@ -404,12 +536,13 @@
                   :class="r.promo !== '-' ? 'text-ink' : 'text-faint'" x-text="r.promo"></td>
             </tr>
             <!-- Inline Raw Card Drawer (multi-open supported) -->
-            <tr x-show="isExpanded('e-' + idx)" x-cloak class="bg-canvas/80">
+            <tr x-show="isExpanded(stableKey('e', r))" x-cloak class="bg-canvas/80 animate-drawer">
               <td :colspan="hasPromo ? 8 : 7" class="px-5 py-3.5 border-t border-line/60">
                 <div class="flex items-stretch justify-between gap-4">
                   <div class="flex items-stretch gap-4 min-w-0 flex-1">
                     <button type="button" x-show="r.image_url"
                             @click.stop="zoomItem = { src: r.image_url, title: r.display_item || r.raw_item, supplier: r.supplier, meta: [r.price, r.unit_display, r.expiry].filter(x => x && x !== '-').join(' · ') }"
+                            aria-label="Preview product image"
                             class="group relative shrink-0 w-28 min-h-[84px] max-h-[164px] rounded-[8px] border border-line bg-surface p-1.5 overflow-hidden flex items-center justify-center hover:border-line-strong t-surface cursor-zoom-in">
                       <img :src="r.image_url" :alt="r.display_item || r.raw_item" loading="lazy"
                            @error="$el.parentElement.style.display='none'"
@@ -421,20 +554,21 @@
                         </svg>
                       </span>
                     </button>
-                    <div class="min-w-0 flex-1 space-y-1.5 py-0.5">
-                      <div class="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.04em] text-muted">
-                        <span x-text="r.supplier"></span>
-                        <span class="text-faint">·</span>
-                        <span>RAW CARD</span>
+                    <div class="min-w-0 flex-1 space-y-2 py-0.5">
+                      <div class="flex items-center gap-2 text-[11px] font-medium text-muted">
+                        <span class="text-ink" x-text="r.supplier"></span>
+                        <span class="text-faint" aria-hidden="true">·</span>
+                        <span>{{ t.listing_details }}</span>
                       </div>
-                      <pre class="font-mono text-[11px] text-body whitespace-pre-wrap break-words leading-relaxed select-text"
-                           x-text="r.raw_text || r.raw_item"></pre>
+                      <p class="text-[12px] text-body whitespace-pre-wrap break-words leading-relaxed select-text"
+                         x-text="r.raw_text || r.raw_item"></p>
                     </div>
                   </div>
                   <button type="button"
-                          @click.stop="copyRaw('e-' + idx, r.raw_text || r.raw_item)"
-                          class="shrink-0 h-6 px-2.5 rounded-[5px] border border-line bg-surface font-mono text-[10px] text-muted hover:text-ink hover:border-line-strong t-surface cursor-pointer"
-                          x-text="copiedKey === 'e-' + idx ? '{{ t.copied_btn }}' : '{{ t.copy_btn }}'"></button>
+                          @click.stop="copyRaw(stableKey('e', r), r.raw_text || r.raw_item)"
+                          class="shrink-0 h-7 px-2.5 rounded-[6px] border border-line bg-surface font-mono text-[10px] text-muted hover:text-ink hover:border-line-strong inline-flex items-center gap-1 t-surface cursor-pointer">
+                    <span x-text="copiedKey === stableKey('e', r) ? '{{ t.copied_btn }}' : '{{ t.copy_btn }}'"></span>
+                  </button>
                 </div>
               </td>
             </tr>
@@ -446,7 +580,7 @@
           <tr>
             <td :colspan="hasPromo ? 8 : 7" class="px-4 py-2.5">
               <div class="flex items-center gap-2 text-[11px] font-medium text-warn">
-                <span class="h-1.5 w-1.5 rounded-full bg-warn shrink-0"></span>
+                <span class="h-1.5 w-1.5 rounded-full bg-warn shrink-0" aria-hidden="true"></span>
                 <span>{{ t.variant_divider }}</span>
                 <span class="font-mono text-muted" x-text="`(${variantRows.length})`"></span>
               </div>
@@ -454,16 +588,20 @@
           </tr>
         </tbody>
 
-        <template x-for="(r, idx) in variantRows" :key="'v-' + idx">
+        <template x-for="(r, idx) in variantRows" :key="rowKey('v', r, idx)">
           <tbody class="border-b border-line text-[13px]">
-            <tr @click="toggleExpand('v-' + idx)"
-                :class="isExpanded('v-' + idx) ? 'bg-subtle/50' : 'hover:bg-subtle/40 bg-canvas/30'"
+            <tr tabindex="0"
+                @click="toggleExpand(stableKey('v', r))"
+                @keydown.enter.prevent="toggleExpand(stableKey('v', r))"
+                @keydown.space.prevent="toggleExpand(stableKey('v', r))"
+                :aria-expanded="isExpanded(stableKey('v', r)).toString()"
+                :class="isExpanded(stableKey('v', r)) ? 'bg-subtle/60' : 'hover:bg-subtle/40 bg-canvas/30'"
                 class="align-top t-surface cursor-pointer select-none">
               <td class="px-4 py-3.5">
                 <div class="flex items-start gap-2.5">
                   <svg class="w-3 h-3 mt-1 text-faint shrink-0 transition-transform duration-150"
-                       :class="isExpanded('v-' + idx) ? 'rotate-90 text-ink' : ''"
-                       viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+                       :class="isExpanded(stableKey('v', r)) ? 'rotate-90 text-ink' : ''"
+                       viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                     <path d="M4.5 2.5L8 6l-3.5 3.5"/>
                   </svg>
                   <div class="min-w-0">
@@ -495,7 +633,7 @@
                 <span class="inline-flex items-center gap-1.5 text-[12px] font-medium"
                       :class="r.stock === 'Out of stock' ? 'text-danger' : r.stock === 'Low stock' ? 'text-warn' : r.stock === 'In stock' ? 'text-ink' : 'text-muted'">
                   <span class="h-1.5 w-1.5 rounded-full shrink-0"
-                        :class="r.stock === 'In stock' ? 'bg-success' : r.stock === 'Low stock' ? 'bg-warn' : r.stock === 'Out of stock' ? 'bg-danger' : 'bg-faint'"></span>
+                        :class="r.stock === 'In stock' ? 'bg-success' : r.stock === 'Low stock' ? 'bg-warn' : r.stock === 'Out of stock' ? 'bg-danger' : 'bg-faint'" aria-hidden="true"></span>
                   <span x-text="r.stock_label"></span>
                 </span>
               </td>
@@ -514,12 +652,13 @@
                   :class="r.promo !== '-' ? 'text-ink' : 'text-faint'" x-text="r.promo"></td>
             </tr>
             <!-- Inline Raw Card Drawer (multi-open supported) -->
-            <tr x-show="isExpanded('v-' + idx)" x-cloak class="bg-canvas/80">
+            <tr x-show="isExpanded(stableKey('v', r))" x-cloak class="bg-canvas/80 animate-drawer">
               <td :colspan="hasPromo ? 8 : 7" class="px-5 py-3.5 border-t border-line/60">
                 <div class="flex items-stretch justify-between gap-4">
                   <div class="flex items-stretch gap-4 min-w-0 flex-1">
                     <button type="button" x-show="r.image_url"
                             @click.stop="zoomItem = { src: r.image_url, title: r.display_item || r.raw_item, supplier: r.supplier, meta: [r.price, r.unit_display, r.expiry].filter(x => x && x !== '-').join(' · ') }"
+                            aria-label="Preview product image"
                             class="group relative shrink-0 w-28 min-h-[84px] max-h-[164px] rounded-[8px] border border-line bg-surface p-1.5 overflow-hidden flex items-center justify-center hover:border-line-strong t-surface cursor-zoom-in">
                       <img :src="r.image_url" :alt="r.display_item || r.raw_item" loading="lazy"
                            @error="$el.parentElement.style.display='none'"
@@ -531,20 +670,21 @@
                         </svg>
                       </span>
                     </button>
-                    <div class="min-w-0 flex-1 space-y-1.5 py-0.5">
-                      <div class="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.04em] text-muted">
-                        <span x-text="r.supplier"></span>
-                        <span class="text-faint">·</span>
-                        <span>RAW CARD</span>
+                    <div class="min-w-0 flex-1 space-y-2 py-0.5">
+                      <div class="flex items-center gap-2 text-[11px] font-medium text-muted">
+                        <span class="text-ink" x-text="r.supplier"></span>
+                        <span class="text-faint" aria-hidden="true">·</span>
+                        <span>{{ t.listing_details }}</span>
                       </div>
-                      <pre class="font-mono text-[11px] text-body whitespace-pre-wrap break-words leading-relaxed select-text"
-                           x-text="r.raw_text || r.raw_item"></pre>
+                      <p class="text-[12px] text-body whitespace-pre-wrap break-words leading-relaxed select-text"
+                         x-text="r.raw_text || r.raw_item"></p>
                     </div>
                   </div>
                   <button type="button"
-                          @click.stop="copyRaw('v-' + idx, r.raw_text || r.raw_item)"
-                          class="shrink-0 h-6 px-2.5 rounded-[5px] border border-line bg-surface font-mono text-[10px] text-muted hover:text-ink hover:border-line-strong t-surface cursor-pointer"
-                          x-text="copiedKey === 'v-' + idx ? '{{ t.copied_btn }}' : '{{ t.copy_btn }}'"></button>
+                          @click.stop="copyRaw(stableKey('v', r), r.raw_text || r.raw_item)"
+                          class="shrink-0 h-7 px-2.5 rounded-[6px] border border-line bg-surface font-mono text-[10px] text-muted hover:text-ink hover:border-line-strong inline-flex items-center gap-1 t-surface cursor-pointer">
+                    <span x-text="copiedKey === stableKey('v', r) ? '{{ t.copied_btn }}' : '{{ t.copy_btn }}'"></span>
+                  </button>
                 </div>
               </td>
             </tr>
@@ -579,7 +719,7 @@
         </template>
       </div>
       <button type="button" x-show="currentRows.length > 0"
-              @click="filterText = ''; inStockOnly = false; syncFacets()"
+              @click="resetFilters()"
               class="mt-3.5 h-8 px-3 rounded-[6px] border border-line bg-canvas text-[12px] font-medium text-ink hover:bg-subtle t-surface cursor-pointer">
         {{ t.clear_filters }}
       </button>
@@ -588,20 +728,21 @@
     <!-- In-App Product Image Lightbox Modal -->
     <template x-teleport="body">
       <div x-show="zoomItem" x-cloak
+           role="dialog" aria-modal="true" :aria-label="zoomItem?.title || 'Product preview'"
            @keydown.window.escape="zoomItem = null"
            @click="zoomItem = null"
            x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-200"
            x-transition:enter-start="opacity-0"
            x-transition:enter-end="opacity-100"
-           x-transition:leave="transition ease-in duration-150"
+           x-transition:leave="transition ease-in duration-140"
            x-transition:leave-start="opacity-100"
            x-transition:leave-end="opacity-0"
-           class="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-center justify-center p-6 cursor-zoom-out">
+           class="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 cursor-zoom-out">
         <div @click.stop
-             x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-220"
+             x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-200"
              x-transition:enter-start="opacity-0 scale-95 translate-y-2"
              x-transition:enter-end="opacity-100 scale-100 translate-y-0"
-             x-transition:leave="transition ease-in duration-150"
+             x-transition:leave="transition ease-in duration-140"
              x-transition:leave-start="opacity-100 scale-100"
              x-transition:leave-end="opacity-0 scale-95"
              class="relative max-w-[680px] w-full rounded-[14px] border border-line bg-surface shadow-[0_24px_60px_rgba(0,0,0,0.45)] overflow-hidden cursor-default">
@@ -612,7 +753,7 @@
             </div>
             <button type="button" @click="zoomItem = null" aria-label="Close preview"
                     class="h-7 w-7 shrink-0 rounded-[6px] border border-line bg-canvas text-muted hover:text-ink hover:border-line-strong flex items-center justify-center t-surface cursor-pointer">
-              <svg class="w-3.5 h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                 <path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/>
               </svg>
             </button>
@@ -627,11 +768,11 @@
   </div>
   {% endif %}
 
-  <!-- Raw Supplier Source Verification Inspector (collapsed quietly at the bottom) -->
+  <!-- Raw Supplier Source Verification Inspector (hidden in production unless Technical details is enabled) -->
   {% if traces %}
-  <details class="text-[12px]" x-data="{ openOuter: false }" @toggle="openOuter = $el.open">
+  <details x-show="showRawTraces" x-cloak class="text-[12px]" x-data="{ openOuter: false }" @toggle="openOuter = $el.open">
     <summary class="cursor-pointer select-none text-muted hover:text-ink inline-flex items-center gap-1.5 py-1 t-surface">
-      <svg class="w-3 h-3 transition-transform duration-150" :class="openOuter ? 'rotate-90' : ''" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+      <svg class="w-3 h-3 transition-transform duration-150" :class="openOuter ? 'rotate-90' : ''" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
         <path d="M4.5 2.5L8 6l-3.5 3.5"/>
       </svg>
       <span>{{ t.raw_details }}</span>
@@ -645,10 +786,10 @@
         <script type="text/plain" x-ref="rawsrc">{{ tr.raw }}</script>
         <summary class="px-3.5 py-2.5 cursor-pointer flex items-center justify-between gap-2 hover:bg-subtle/40 select-none t-surface">
           <span class="flex items-center gap-2 min-w-0">
-            <svg class="w-3 h-3 text-faint shrink-0 transition-transform duration-150" :class="open ? 'rotate-90 text-ink' : ''" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+            <svg class="w-3 h-3 text-faint shrink-0 transition-transform duration-150" :class="open ? 'rotate-90 text-ink' : ''" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
               <path d="M4.5 2.5L8 6l-3.5 3.5"/>
             </svg>
-            <span class="h-1.5 w-1.5 rounded-full shrink-0 {% if tr.status == 'OK' %}bg-success{% elif tr.status == 'AUTH_EXPIRED' %}bg-warn{% else %}bg-danger{% endif %}"></span>
+            <span class="h-1.5 w-1.5 rounded-full shrink-0 {% if tr.status == 'OK' %}bg-success{% elif tr.status == 'AUTH_EXPIRED' %}bg-warn{% else %}bg-danger{% endif %}" aria-hidden="true"></span>
             <span class="font-medium text-ink truncate">{{ tr.target }}</span>
           </span>
           <span class="font-mono text-[11px] text-muted shrink-0">{{ tr.summary }}</span>
@@ -658,7 +799,7 @@
           <div x-show="cards.length > 3" class="px-3 py-2 border-b border-line bg-surface/60 flex items-center justify-between gap-2">
             <input type="search" x-model="q" placeholder="{{ t.raw_filter_placeholder }}"
                    class="h-7 flex-1 rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] text-ink placeholder:text-faint focus:border-accent t-surface">
-            <span class="font-mono text-[11px] text-muted shrink-0"
+            <span class="font-mono text-[11px] text-muted shrink-0 tabular"
                   x-text="`${cards.filter(c => !q.trim() || c.toLowerCase().includes(q.trim().toLowerCase())).length} / ${cards.length}`"></span>
           </div>
           <!-- Scrollable card list with data-lenis-prevent so trackpad/mousewheel scrolls smoothly inside -->
@@ -674,7 +815,7 @@
                        x-text="card.split('\n').slice(1).join('\n')"></pre>
                 </div>
                 <button type="button"
-                        @click="navigator.clipboard?.writeText(card); copiedIdx = cIdx; setTimeout(() => { if (copiedIdx === cIdx) copiedIdx = -1; }, 1400)"
+                        @click="window.MedStockCopy ? window.MedStockCopy(card) : navigator.clipboard?.writeText(card); copiedIdx = cIdx; setTimeout(() => { if (copiedIdx === cIdx) copiedIdx = -1; }, 1400)"
                         class="shrink-0 h-6 px-2 rounded-[5px] border border-line bg-surface font-mono text-[10px] text-muted hover:text-ink hover:border-line-strong t-surface cursor-pointer"
                         x-text="copiedIdx === cIdx ? '{{ t.copied_btn }}' : '{{ t.copy_btn }}'"></button>
               </div>

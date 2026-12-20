@@ -1,26 +1,30 @@
-<div class="rounded-[12px] border border-line bg-surface px-5 py-6 text-center animate-enter t-surface">
-  <p class="text-[14px] text-body">{{ t.empty_prompt }}</p>
-  <p class="text-[12px] text-muted mt-1">{{ t.empty_guard }}</p>
+<div class="rounded-[14px] border border-line bg-surface card-surface px-6 py-10 text-center space-y-4 animate-enter">
+  <div class="mx-auto h-11 w-11 rounded-[12px] border border-accent/25 bg-accent/10 flex items-center justify-center text-accent">
+    <svg class="w-5 h-5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="7.25" cy="7.25" r="4.75"/>
+      <path d="M10.75 10.75L14 14"/>
+    </svg>
+  </div>
+  <div class="space-y-1 max-w-md mx-auto">
+    <p class="text-[15px] font-medium text-ink">{{ t.empty_prompt }}</p>
+    <p class="text-[12px] text-muted">{{ t.read_only_footer }}</p>
+  </div>
+  <div class="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+    <span class="text-[11px] text-muted mr-1">{{ t.quick_try }}</span>
+    {% for sample in ['Paracetamol 500mg', 'Amoxicillin 500mg', 'Cetirizine 10mg'] %}
+    <button type="button"
+            @click="Alpine.$data(document.getElementById('app-shell')).searchCorrected('{{ sample }}')"
+            class="h-7 px-3 rounded-full border border-line bg-canvas text-[12px] font-medium text-body hover:text-accent hover:border-accent/50 hover:bg-accent/5 t-surface cursor-pointer">
+      {{ sample }}
+    </button>
+    {% endfor %}
+  </div>
 </div>
 
-<!-- Out-of-band update: clear active highlight in Left Rail Recent Searches -->
+<!-- Out-of-band update: clear active highlight in Left Sidebar Recent Searches -->
 <div id="history-rail" hx-swap-oob="true" class="space-y-1">
   {% include "partials/history.html" %}
 </div>
 
-<!-- Out-of-band update: reset Assistant Active Snapshot Banner -->
-<div id="assistant-context" hx-swap-oob="true" class="flex items-center justify-between gap-3 rounded-[8px] border border-line bg-surface px-3.5 py-2 text-[12px] t-surface">
-  <div class="flex items-center gap-2 text-muted">
-    <span class="h-1.5 w-1.5 rounded-full bg-warn shrink-0"></span>
-    <span>{{ t.no_active_data }}</span>
-  </div>
-</div>
-
-<!-- Out-of-band update: reset Right Summary Panel -->
-<div id="inspector-snapshot" hx-swap-oob="true" class="p-4 border-b border-line space-y-2.5">
-  <div class="flex items-center justify-between">
-    <span class="text-[12px] font-medium text-muted">{{ t.live_snapshot }}</span>
-    <span class="font-mono text-[11px] text-faint">{{ t.idle }}</span>
-  </div>
-  <p class="text-[12px] text-faint">{{ t.no_snapshot }}</p>
-</div>
+<!-- Out-of-band update: hide Assistant Active Snapshot Pill -->
+<div id="assistant-context" hx-swap-oob="true" class="hidden items-center justify-between gap-3 rounded-[9px] border border-line bg-surface card-surface px-3.5 py-2 text-[12px]"></div>

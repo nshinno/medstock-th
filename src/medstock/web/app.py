@@ -784,12 +784,9 @@ async def voice_transcribe(audio: UploadFile = File(...)):
 
 @app.post("/api/chat/clear", response_class=HTMLResponse)
 def clear_chat(request: Request):
-    """Clear multi-turn Assistant conversation memory and return a fresh greeting card."""
-    _, t = get_t(request)
+    """Clear multi-turn Assistant conversation memory so the empty-chat starter hero returns."""
     CHAT_HISTORY.clear()
-    return HTMLResponse(
-        f'<div class="rounded-[12px] border border-line bg-surface p-4 text-[14px] text-body t-surface">{t["assistant_ready"]}</div>'
-    )
+    return HTMLResponse("")
 
 
 @app.post("/api/chat", response_class=HTMLResponse)

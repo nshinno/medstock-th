@@ -1,4 +1,4 @@
-{# Dedicated Pharmacy Stock & Reorder Management: sortable, unit-filterable, instant zero-jump edits, batch compare. #}
+{# Dedicated Pharmacy Stock & Reorder Management: sortable, unit-filterable, debounced zero-jump edits, safe delete, batch compare. #}
 <div x-data="{
        rows: [],
        q: '',
@@ -7,11 +7,20 @@
        unitMenuOpen: false,
        selected: [],
        showAdd: false,
+       importing: false,
+       confirmDeleteId: null,
+       _confirmTimer: null,
+       _qtyTimers: {},
+       _qtyPrev: {},
        sortCol: 'need',
        sortDir: 'desc',
        init() {
          this.rows = JSON.parse(this.$refs.stockData.textContent);
          this.selectedUnits = [...this.unitOptions];
+       },
+       shell() {
+         const el = document.getElementById('app-shell');
+         return el && window.Alpine ? Alpine.$data(el) : null;
        },
        get unitOptions() {
          return [...new Set(this.rows.map(r => r.unit || '-'))].sort();
@@ -79,104 +88,222 @@
            ? this.selected.filter(x => x !== name)
            : [...this.selected, name];
        },
-       async adjustQty(r, delta) {
-         const next = Math.max(0, (r.qty || 0) + delta);
-         r.qty = next;
-         r.need = r.stock_max > 0 ? Math.max(0, r.stock_max - next) : 0;
-         r.status = next <= 0 ? 'out' : (r.stock_min > 0 && next <= r.stock_min ? 'low' : 'ok');
-         const body = new URLSearchParams({ qty: String(next) });
-         await fetch(`/api/stock/${r.id}/qty`, { method: 'POST', body });
+       applyQtyState(r, qty) {
+         r.qty = qty;
+         r.need = r.stock_max > 0 ? Math.max(0, r.stock_max - qty) : 0;
+         r.status = qty <= 0 ? 'out' : (r.stock_min > 0 && qty <= r.stock_min ? 'low' : 'ok');
+       },
+       adjustQty(r, delta) {
+         const cur = r.qty || 0;
+         const next = Math.max(0, cur + delta);
+         if (next === cur) return;
+         if (this._qtyPrev[r.id] === undefined) this._qtyPrev[r.id] = cur;
+         this.applyQtyState(r, next);
+         clearTimeout(this._qtyTimers[r.id]);
+         this._qtyTimers[r.id] = setTimeout(async () => {
+           const rollback = this._qtyPrev[r.id];
+           delete this._qtyPrev[r.id];
+           try {
+             const body = new URLSearchParams({ qty: String(r.qty) });
+             const res = await fetch(`/api/stock/${r.id}/qty`, { method: 'POST', body });
+             if (!res.ok) throw new Error('bad status');
+           } catch (_) {
+             if (rollback !== undefined) this.applyQtyState(r, rollback);
+             this.shell()?.notify('{{ t.toast_qty_error }}', 'error');
+           }
+         }, 320);
        },
        async toggleFlag(r) {
-         r.flagged = !r.flagged;
-         const body = new URLSearchParams({ flagged: String(r.flagged) });
-         await fetch(`/api/stock/${r.id}/flag`, { method: 'POST', body });
+         const prev = r.flagged;
+         r.flagged = !prev;
+         try {
+           const body = new URLSearchParams({ flagged: String(r.flagged) });
+           const res = await fetch(`/api/stock/${r.id}/flag`, { method: 'POST', body });
+           if (!res.ok) throw new Error('bad status');
+         } catch (_) {
+           r.flagged = prev;
+           this.shell()?.notify('{{ t.toast_flag_error }}', 'error');
+         }
+       },
+       requestDelete(r) {
+         if (this.confirmDeleteId === r.id) {
+           this.confirmDeleteId = null;
+           clearTimeout(this._confirmTimer);
+           this.removeRow(r);
+           return;
+         }
+         this.confirmDeleteId = r.id;
+         clearTimeout(this._confirmTimer);
+         this._confirmTimer = setTimeout(() => {
+           if (this.confirmDeleteId === r.id) this.confirmDeleteId = null;
+         }, 3200);
        },
        async removeRow(r) {
+         const snapshot = [...this.rows];
          this.rows = this.rows.filter(x => x.id !== r.id);
          this.selected = this.selected.filter(n => n !== r.name);
-         await fetch(`/api/stock/${r.id}`, { method: 'DELETE' });
+         try {
+           const res = await fetch(`/api/stock/${r.id}`, { method: 'DELETE' });
+           if (!res.ok) throw new Error('bad status');
+           this.shell()?.notify('{{ t.toast_stock_deleted }}', 'info');
+         } catch (_) {
+           this.rows = snapshot;
+           this.shell()?.notify('{{ t.toast_qty_error }}', 'error');
+         }
        },
        compareOne(name) {
-         Alpine.$data(document.getElementById('app-shell')).searchFromStock([name]);
+         this.shell()?.searchFromStock([name]);
        },
        compareSelected() {
          if (!this.selected.length) return;
-         Alpine.$data(document.getElementById('app-shell')).searchFromStock([...this.selected]);
+         this.shell()?.searchFromStock([...this.selected]);
        }
      }"
      class="space-y-4">
 
   <script type="application/json" x-ref="stockData">{{ stock_items|tojson }}</script>
 
-  <!-- Header & Primary Actions -->
-  <div class="flex flex-wrap items-end justify-between gap-3">
-    <div>
-      <h1 class="text-[20px] font-semibold tracking-[-0.02em] text-ink">{{ t.stock_title }}</h1>
-      <p class="text-[13px] text-body mt-1">{{ t.stock_subtitle }}</p>
-    </div>
+  <!-- Subtitle & Primary Actions (Title now lives cleanly in the page top bar) -->
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <p class="text-[13px] text-body">{{ t.stock_subtitle }}</p>
     <div class="flex flex-wrap items-center gap-2">
-      <form hx-post="/api/stock/import" hx-target="#stock-panel" hx-swap="innerHTML" hx-encoding="multipart/form-data" class="inline-flex">
-        <label class="h-8 px-3 rounded-[6px] border border-line bg-surface text-[12px] font-medium text-ink hover:bg-subtle hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
-          <svg class="w-3.5 h-3.5 text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+      <form hx-post="/api/stock/import" hx-target="#stock-panel" hx-swap="innerHTML" hx-encoding="multipart/form-data"
+            hx-on::before-request="Alpine.$data(this.closest('[x-data]')).importing = true"
+            hx-on::after-request="
+              const el = document.getElementById('app-shell');
+              if (el && window.Alpine && event.detail.successful) Alpine.$data(el).notify('{{ t.toast_stock_imported }}', 'success');
+            "
+            class="inline-flex">
+        <label :class="importing ? 'opacity-60 pointer-events-none' : ''"
+               class="h-8 px-3 rounded-[7px] border border-line bg-surface card-surface text-[12px] font-medium text-ink hover:bg-subtle hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
+          <svg x-show="!importing" class="w-3.5 h-3.5 text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
             <path d="M8 10V3M5 6l3-3 3 3M3 12.5h10"/>
           </svg>
-          <span>{{ t.stock_import_excel }}</span>
+          <svg x-show="importing" x-cloak class="w-3.5 h-3.5 animate-spin text-accent" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" class="opacity-25"/>
+            <path d="M14 8a6 6 0 0 0-6-6"/>
+          </svg>
+          <span x-text="importing ? '{{ t.stock_importing }}' : '{{ t.stock_import_excel }}'">{{ t.stock_import_excel }}</span>
           <input type="file" name="file" accept=".xlsx" class="hidden" @change="$el.form.requestSubmit()">
         </label>
       </form>
 
       <button type="button" @click="showAdd = !showAdd"
-              class="h-8 px-3 rounded-[6px] border border-line bg-surface text-[12px] font-medium text-ink hover:bg-subtle hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
-        <span>+ {{ t.stock_add_btn }}</span>
+              :aria-expanded="showAdd.toString()"
+              :class="showAdd ? 'bg-subtle border-line-strong text-ink' : 'bg-surface card-surface border-line text-ink hover:bg-subtle hover:border-line-strong'"
+              class="h-8 px-3 rounded-[7px] border text-[12px] font-medium inline-flex items-center gap-1.5 t-surface cursor-pointer">
+        <svg class="w-3.5 h-3.5 text-accent transition-transform duration-150" :class="showAdd ? 'rotate-45' : ''" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M7 2.5v9M2.5 7h9"/>
+        </svg>
+        <span>{{ t.stock_add_btn }}</span>
       </button>
     </div>
   </div>
 
+  <!-- 4-Card Interactive KPI Bento Strip (Overview + 1-Click Filter) -->
+  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+    <button type="button" @click="filterStatus = 'all'"
+            :aria-pressed="(filterStatus === 'all').toString()"
+            :class="filterStatus === 'all' ? 'border-accent/60 bg-accent/5' : 'border-line bg-surface hover:border-line-strong'"
+            class="text-left rounded-[11px] border card-surface px-3.5 py-3 t-surface cursor-pointer">
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-mono text-[10px] uppercase tracking-[0.04em] text-muted">{{ t.kpi_total_skus }}</span>
+        <span class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true"></span>
+      </div>
+      <div class="mt-1.5 font-mono text-[22px] leading-none font-semibold text-ink tabular" x-text="counts.all"></div>
+    </button>
+
+    <button type="button" @click="filterStatus = 'out'"
+            :aria-pressed="(filterStatus === 'out').toString()"
+            :class="filterStatus === 'out' ? 'border-danger/60 bg-danger/10' : 'border-line bg-surface hover:border-danger/40'"
+            class="text-left rounded-[11px] border card-surface px-3.5 py-3 t-surface cursor-pointer">
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-mono text-[10px] uppercase tracking-[0.04em] text-muted">{{ t.kpi_out_of_stock }}</span>
+        <span class="h-1.5 w-1.5 rounded-full" :class="counts.out > 0 ? 'bg-danger' : 'bg-faint'" aria-hidden="true"></span>
+      </div>
+      <div class="mt-1.5 font-mono text-[22px] leading-none font-semibold tabular"
+           :class="counts.out > 0 ? 'text-danger' : 'text-ink'" x-text="counts.out"></div>
+    </button>
+
+    <button type="button" @click="filterStatus = 'low'"
+            :aria-pressed="(filterStatus === 'low').toString()"
+            :class="filterStatus === 'low' ? 'border-warn/60 bg-warn/10' : 'border-line bg-surface hover:border-warn/40'"
+            class="text-left rounded-[11px] border card-surface px-3.5 py-3 t-surface cursor-pointer">
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-mono text-[10px] uppercase tracking-[0.04em] text-muted">{{ t.kpi_low_stock }}</span>
+        <span class="h-1.5 w-1.5 rounded-full" :class="counts.low > 0 ? 'bg-warn' : 'bg-faint'" aria-hidden="true"></span>
+      </div>
+      <div class="mt-1.5 font-mono text-[22px] leading-none font-semibold tabular"
+           :class="counts.low > 0 ? 'text-warn' : 'text-ink'" x-text="counts.low"></div>
+    </button>
+
+    <button type="button" @click="filterStatus = 'flagged'"
+            :aria-pressed="(filterStatus === 'flagged').toString()"
+            :class="filterStatus === 'flagged' ? 'border-accent/60 bg-accent/10' : 'border-line bg-surface hover:border-accent/40'"
+            class="text-left rounded-[11px] border card-surface px-3.5 py-3 t-surface cursor-pointer">
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-mono text-[10px] uppercase tracking-[0.04em] text-muted">{{ t.kpi_flagged }}</span>
+        <span class="h-1.5 w-1.5 rounded-full" :class="counts.flagged > 0 ? 'bg-accent' : 'bg-faint'" aria-hidden="true"></span>
+      </div>
+      <div class="mt-1.5 font-mono text-[22px] leading-none font-semibold tabular"
+           :class="counts.flagged > 0 ? 'text-accent' : 'text-ink'" x-text="counts.flagged"></div>
+    </button>
+  </div>
+
   <!-- Inline Add Stock Form -->
   <form x-show="showAdd" x-cloak
+        x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-180"
+        x-transition:enter-start="opacity-0 -translate-y-1"
+        x-transition:enter-end="opacity-100 translate-y-0"
         hx-post="/api/stock/add" hx-target="#stock-panel" hx-swap="innerHTML"
-        class="rounded-[12px] border border-line bg-surface p-4 grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-end animate-enter">
+        hx-on::after-request="
+          const el = document.getElementById('app-shell');
+          if (el && window.Alpine && event.detail.successful) Alpine.$data(el).notify('{{ t.toast_stock_added }}', 'success');
+        "
+        class="rounded-[12px] border border-line bg-surface p-4 grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-end shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
     <label class="col-span-2 sm:col-span-2 flex flex-col gap-1 text-[11px] font-medium text-muted">
       <span>{{ t.medicine_name }}</span>
       <input name="name" required placeholder="e.g. PARACETAMOL 500MG"
-             class="h-8 rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] text-ink focus:border-accent">
+             class="h-8 rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] text-ink focus:border-accent t-surface">
     </label>
     <label class="flex flex-col gap-1 text-[11px] font-medium text-muted">
       <span>{{ t.stock_col_sku }}</span>
       <input name="sku" placeholder="P-101"
-             class="h-8 rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] text-ink focus:border-accent">
+             class="h-8 rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] text-ink focus:border-accent t-surface">
     </label>
     <label class="flex flex-col gap-1 text-[11px] font-medium text-muted">
       <span>{{ t.stock_col_qty }}</span>
       <input name="qty" type="number" min="0" value="0"
-             class="h-8 rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] font-mono text-ink focus:border-accent">
+             class="h-8 rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] font-mono text-ink focus:border-accent t-surface">
     </label>
     <label class="flex flex-col gap-1 text-[11px] font-medium text-muted">
-      <span>Min / Max</span>
+      <span>{{ t.stock_col_minmax }}</span>
       <div class="flex gap-1.5">
-        <input name="stock_min" type="number" min="0" value="2" placeholder="Min"
-               class="h-8 w-1/2 rounded-[6px] border border-line bg-canvas px-2 text-[12px] font-mono text-ink focus:border-accent">
-        <input name="stock_max" type="number" min="0" value="10" placeholder="Max"
-               class="h-8 w-1/2 rounded-[6px] border border-line bg-canvas px-2 text-[12px] font-mono text-ink focus:border-accent">
+        <input name="stock_min" type="number" min="0" value="2" placeholder="Min" aria-label="Minimum stock"
+               class="h-8 w-1/2 rounded-[6px] border border-line bg-canvas px-2 text-[12px] font-mono text-ink focus:border-accent t-surface">
+        <input name="stock_max" type="number" min="0" value="10" placeholder="Max" aria-label="Maximum stock"
+               class="h-8 w-1/2 rounded-[6px] border border-line bg-canvas px-2 text-[12px] font-mono text-ink focus:border-accent t-surface">
       </div>
     </label>
     <div class="flex items-center gap-1.5">
-      <input name="unit" value="กล่อง" placeholder="Unit"
-             class="h-8 w-20 rounded-[6px] border border-line bg-canvas px-2 text-[12px] text-ink focus:border-accent">
+      <input name="unit" value="กล่อง" placeholder="{{ t.stock_col_unit_placeholder }}" aria-label="{{ t.col_unit }}"
+             class="h-8 w-20 rounded-[6px] border border-line bg-canvas px-2 text-[12px] text-ink focus:border-accent t-surface">
       <button type="submit"
-              class="h-8 flex-1 px-3 rounded-[6px] bg-ink text-on-primary text-[12px] font-medium hover:opacity-90 cursor-pointer">
-        Save
+              class="h-8 flex-1 px-3 rounded-[6px] bg-ink text-on-primary text-[12px] font-medium hover:opacity-90 t-surface cursor-pointer">
+        {{ t.save_btn }}
       </button>
     </div>
   </form>
 
-  <!-- Batch Selection Action Bar (appears cleanly when 1+ items checked) -->
+  <!-- Sticky Batch Selection Action Bar (stays within reach as you scroll & pick items) -->
   <div x-show="selected.length > 0" x-cloak
-       class="flex items-center justify-between gap-3 rounded-[10px] border border-accent/40 bg-surface px-4 py-2.5 animate-enter">
+       x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-180"
+       x-transition:enter-start="opacity-0 -translate-y-1"
+       x-transition:enter-end="opacity-100 translate-y-0"
+       class="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-accent/40 bg-surface/95 backdrop-blur-md px-4 py-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.12)]">
     <div class="flex items-center gap-2 text-[13px] text-ink">
-      <span class="h-2 w-2 rounded-full bg-accent shrink-0"></span>
-      <span class="font-medium" x-text="`${selected.length} selected`"></span>
+      <span class="h-2 w-2 rounded-full bg-accent shrink-0" aria-hidden="true"></span>
+      <span class="font-medium tabular" x-text="`${selected.length} {{ t.selected_suffix }}`"></span>
     </div>
     <div class="flex items-center gap-2">
       <button type="button" @click="selected = []"
@@ -185,63 +312,85 @@
       </button>
       <button type="button" @click="compareSelected()"
               class="h-7 px-3 rounded-[6px] bg-ink text-on-primary text-[12px] font-medium hover:opacity-90 t-surface cursor-pointer">
-        {{ t.stock_compare_selected }} (<span x-text="selected.length"></span>)
+        {{ t.stock_compare_selected }} (<span class="tabular" x-text="selected.length"></span>)
       </button>
     </div>
   </div>
 
   <!-- Main Stock Table Card -->
-  <div class="rounded-[12px] border border-line bg-surface t-surface">
+  <div class="rounded-[12px] border border-line bg-surface card-surface">
     <!-- Status Filter Pills, Unit Popover & Search -->
     <div class="flex flex-wrap items-center gap-2 border-b border-line bg-subtle/40 px-4 py-2.5 rounded-t-[12px]">
-      <div class="flex items-center gap-1.5">
+      <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
         <button type="button" @click="filterStatus = 'all'"
-                :class="filterStatus === 'all' ? 'bg-ink text-on-primary border-ink' : 'bg-surface text-body border-line hover:text-ink'"
-                class="h-7 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 t-surface cursor-pointer">
+                :aria-pressed="(filterStatus === 'all').toString()"
+                :class="filterStatus === 'all' ? 'bg-ink text-on-primary border-ink' : 'bg-surface text-body border-line hover:text-ink hover:border-line-strong'"
+                class="h-7 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 t-surface cursor-pointer">
           <span>{{ t.stock_all }}</span>
-          <span class="font-mono text-[10px] opacity-75" x-text="counts.all"></span>
+          <span class="font-mono text-[10px] opacity-75 tabular" x-text="counts.all"></span>
         </button>
         <button type="button" @click="filterStatus = 'out'"
-                :class="filterStatus === 'out' ? 'bg-danger text-white border-danger' : 'bg-surface text-danger border-danger/30 hover:bg-danger/10'"
-                class="h-7 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 t-surface cursor-pointer">
+                :aria-pressed="(filterStatus === 'out').toString()"
+                :class="filterStatus === 'out' ? 'bg-danger text-white border-danger' : 'bg-surface text-danger border-danger/35 hover:bg-danger/10'"
+                class="h-7 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 t-surface cursor-pointer">
           <span>{{ t.stock_out_pill }}</span>
-          <span class="font-mono text-[10px] opacity-80" x-text="counts.out"></span>
+          <span class="font-mono text-[10px] opacity-85 tabular" x-text="counts.out"></span>
         </button>
         <button type="button" @click="filterStatus = 'low'"
-                :class="filterStatus === 'low' ? 'bg-warn text-black border-warn' : 'bg-surface text-warn border-warn/40 hover:bg-warn/10'"
-                class="h-7 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 t-surface cursor-pointer">
+                :aria-pressed="(filterStatus === 'low').toString()"
+                :class="filterStatus === 'low' ? 'bg-warn text-white dark:text-black border-warn' : 'bg-surface text-warn border-warn/40 hover:bg-warn/10'"
+                class="h-7 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 t-surface cursor-pointer">
           <span>{{ t.stock_low_pill }}</span>
-          <span class="font-mono text-[10px] opacity-80" x-text="counts.low"></span>
+          <span class="font-mono text-[10px] opacity-85 tabular" x-text="counts.low"></span>
         </button>
         <button type="button" @click="filterStatus = 'flagged'"
-                :class="filterStatus === 'flagged' ? 'bg-accent text-white border-accent' : 'bg-surface text-body border-line hover:text-ink'"
-                class="h-7 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 t-surface cursor-pointer">
+                :aria-pressed="(filterStatus === 'flagged').toString()"
+                :class="filterStatus === 'flagged' ? 'bg-accent text-white border-accent' : 'bg-surface text-body border-line hover:text-ink hover:border-line-strong'"
+                class="h-7 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 t-surface cursor-pointer">
           <span>{{ t.stock_flagged_pill }}</span>
-          <span class="font-mono text-[10px] opacity-75" x-text="counts.flagged"></span>
+          <span class="font-mono text-[10px] opacity-80 tabular" x-text="counts.flagged"></span>
         </button>
       </div>
 
-      <input type="search" x-model="q" placeholder="{{ t.stock_search_placeholder }}"
-             class="h-7 flex-1 min-w-[200px] rounded-[6px] border border-line bg-canvas px-2.5 text-[12px] text-ink placeholder:text-faint focus:border-accent t-surface">
+      <div class="relative flex-1 min-w-[180px] flex items-center">
+        <input type="text" x-model="q" placeholder="{{ t.stock_search_placeholder }}"
+               class="w-full h-7 rounded-[6px] border border-line bg-canvas pl-2.5 pr-7 text-[12px] text-ink placeholder:text-faint focus:border-accent t-surface">
+        <button type="button" x-show="q" x-cloak @click="q = ''"
+                aria-label="{{ t.clear_search_input }}"
+                class="absolute right-1.5 h-5 w-5 rounded-[4px] text-muted hover:text-ink hover:bg-subtle flex items-center justify-center t-surface cursor-pointer">
+          <svg class="w-3 h-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M3 3l6 6M9 3l-6 6"/>
+          </svg>
+        </button>
+      </div>
 
       <!-- Unit Filter Popover -->
       <div class="relative" x-show="unitOptions.length > 1" x-cloak @click.outside="unitMenuOpen = false">
         <button type="button" @click="unitMenuOpen = !unitMenuOpen"
-                class="h-7 px-2.5 rounded-[6px] border border-line bg-canvas text-[12px] font-medium text-ink hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
+                :aria-expanded="unitMenuOpen.toString()"
+                :class="selectedUnits.length !== unitOptions.length ? 'border-accent/60 bg-accent/5 text-ink' : 'border-line bg-canvas text-ink hover:border-line-strong'"
+                class="h-7 px-2.5 rounded-[6px] border text-[12px] font-medium inline-flex items-center gap-1.5 t-surface cursor-pointer">
           <span>{{ t.col_unit }}</span>
-          <span class="font-mono text-[11px] text-muted" x-text="`(${selectedUnits.length}/${unitOptions.length})`"></span>
-          <svg class="w-3 h-3 text-muted" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+          <span class="font-mono text-[11px] text-muted tabular" x-text="`(${selectedUnits.length}/${unitOptions.length})`"></span>
+          <svg class="w-3 h-3 text-muted transition-transform duration-150" :class="unitMenuOpen ? 'rotate-180' : ''" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
             <path d="M3 4.5L6 7.5l3-3"/>
           </svg>
         </button>
         <div x-show="unitMenuOpen" x-cloak
-             class="origin-top-right absolute right-0 mt-1.5 z-30 w-48 max-h-60 overflow-y-auto rounded-[8px] border border-line bg-surface p-2 shadow-[0_6px_16px_rgba(0,0,0,0.12)] space-y-1">
+             x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-160"
+             x-transition:enter-start="opacity-0 scale-95 -translate-y-1"
+             x-transition:enter-end="opacity-100 scale-100 translate-y-0"
+             x-transition:leave="transition ease-in duration-100"
+             x-transition:leave-start="opacity-100 scale-100 translate-y-0"
+             x-transition:leave-end="opacity-0 scale-95 -translate-y-1"
+             data-lenis-prevent
+             class="origin-top-right absolute right-0 mt-1.5 z-30 w-48 max-h-60 overflow-y-auto rounded-[9px] border border-line bg-surface p-2 shadow-[0_10px_28px_rgba(0,0,0,0.14)] space-y-1">
           <div class="flex items-center justify-between px-1.5 pb-1.5 border-b border-line font-mono text-[11px]">
             <button type="button" @click="selectedUnits = [...unitOptions]" class="text-body hover:text-ink cursor-pointer">{{ t.select_all }}</button>
             <button type="button" @click="selectedUnits = []" class="text-body hover:text-danger cursor-pointer">{{ t.select_none }}</button>
           </div>
           <template x-for="u in unitOptions" :key="u">
-            <label class="flex items-center gap-2 px-1.5 py-1 rounded-[6px] hover:bg-subtle text-[12px] text-ink cursor-pointer select-none">
+            <label class="flex items-center gap-2 px-1.5 py-1 rounded-[6px] hover:bg-subtle text-[12px] text-ink cursor-pointer select-none t-surface">
               <input type="checkbox" :checked="selectedUnits.includes(u)" @change="toggleUnit(u)"
                      class="rounded border-line accent-accent cursor-pointer">
               <span class="truncate font-mono text-[11px]" x-text="u"></span>
@@ -250,13 +399,13 @@
         </div>
       </div>
 
-      <span class="font-mono text-[11px] text-muted" x-text="`${filtered.length} / ${rows.length}`"></span>
+      <span class="font-mono text-[11px] text-muted tabular" x-text="`${filtered.length} / ${rows.length}`"></span>
     </div>
 
     <!-- Sortable Stock Table -->
     <div x-show="filtered.length > 0" class="overflow-x-auto rounded-b-[12px]">
       <table class="w-full text-left border-collapse">
-        <thead>
+        <thead class="sticky top-0 z-10 bg-surface/95 backdrop-blur-sm">
           <tr class="border-b border-line bg-subtle/40 font-mono text-[11px] font-medium uppercase tracking-[0.04em] text-muted select-none">
             <th class="px-4 py-3 w-8">
               <input type="checkbox" :checked="allVisibleSelected" @change="toggleSelectAll()"
@@ -293,41 +442,50 @@
         <tbody class="divide-y divide-line text-[13px]">
           <template x-for="r in filtered" :key="r.id || r.name">
             <tr :class="selected.includes(r.name) ? 'bg-accent/5' : 'hover:bg-subtle/40'"
-                class="align-middle t-surface">
-              <td class="px-4 py-3.5">
+                class="group align-middle t-surface">
+              <td class="px-4 py-3">
                 <input type="checkbox" :checked="selected.includes(r.name)" @change="toggleSelect(r.name)"
+                       :aria-label="`Select ${r.name}`"
                        class="rounded border-line accent-accent cursor-pointer">
               </td>
-              <td class="px-3 py-3.5 font-mono text-[11px] text-muted whitespace-nowrap" x-text="r.sku || '-'"></td>
-              <td class="px-4 py-3.5">
-                <button type="button" @click="compareOne(r.name)" class="text-left group cursor-pointer">
-                  <div class="font-medium text-ink group-hover:text-accent leading-snug t-surface" x-text="r.name"></div>
+              <td class="px-3 py-3 font-mono text-[11px] text-muted whitespace-nowrap" x-text="r.sku || '-'"></td>
+              <td class="px-4 py-3">
+                <button type="button" @click="compareOne(r.name)" class="w-full text-left group/btn cursor-pointer">
+                  <div class="flex items-center gap-2">
+                    <span class="font-medium text-ink group-hover/btn:text-accent leading-snug t-surface" x-text="r.name"></span>
+                    <span class="hidden sm:inline-flex items-center gap-0.5 text-[11px] font-medium text-accent opacity-0 group-hover:opacity-100 group-focus-within/btn:opacity-100 transition-opacity duration-150 shrink-0">
+                      <span>{{ t.stock_compare_hint }}</span>
+                      <span aria-hidden="true">→</span>
+                    </span>
+                  </div>
                   <div class="mt-1 flex items-center gap-1.5 text-[11px] text-muted">
                     <span class="h-1.5 w-1.5 rounded-full shrink-0"
-                          :class="r.status === 'out' ? 'bg-danger' : r.status === 'low' ? 'bg-warn' : 'bg-success'"></span>
-                    <span x-text="r.status === 'out' ? '{{ t.stock_out_pill }}' : (r.status === 'low' ? '{{ t.stock_low_pill }}' : 'OK')"></span>
-                    <span x-show="r.location" class="text-faint">·</span>
+                          :class="r.status === 'out' ? 'bg-danger' : r.status === 'low' ? 'bg-warn' : 'bg-success'" aria-hidden="true"></span>
+                    <span x-text="r.status === 'out' ? '{{ t.stock_out_pill }}' : (r.status === 'low' ? '{{ t.stock_low_pill }}' : '{{ t.status_ok }}')"></span>
+                    <span x-show="r.location" class="text-faint" aria-hidden="true">·</span>
                     <span x-show="r.location" x-text="r.location"></span>
                   </div>
                 </button>
               </td>
-              <td class="px-4 py-3.5 text-center whitespace-nowrap">
+              <td class="px-4 py-3 text-center whitespace-nowrap">
                 <div class="inline-flex items-center gap-1.5">
-                  <button type="button" @click="adjustQty(r, -1)"
-                          class="h-6 w-6 rounded-[5px] border border-line bg-canvas text-muted hover:text-ink hover:border-line-strong font-mono text-[12px] cursor-pointer">−</button>
+                  <button type="button" @click="adjustQty(r, -1)" :disabled="r.qty <= 0"
+                          :aria-label="`Decrease quantity for ${r.name}`"
+                          class="h-7 w-7 rounded-[6px] border border-line bg-canvas text-muted hover:text-ink hover:border-line-strong disabled:opacity-35 disabled:cursor-not-allowed font-mono text-[13px] t-surface cursor-pointer">−</button>
                   <span class="w-8 text-center font-mono text-[13px] font-semibold tabular"
                         :class="r.status === 'out' ? 'text-danger' : r.status === 'low' ? 'text-warn' : 'text-ink'"
                         x-text="r.qty"></span>
                   <button type="button" @click="adjustQty(r, 1)"
-                          class="h-6 w-6 rounded-[5px] border border-line bg-canvas text-muted hover:text-ink hover:border-line-strong font-mono text-[12px] cursor-pointer">+</button>
+                          :aria-label="`Increase quantity for ${r.name}`"
+                          class="h-7 w-7 rounded-[6px] border border-line bg-canvas text-muted hover:text-ink hover:border-line-strong font-mono text-[13px] t-surface cursor-pointer">+</button>
                 </div>
               </td>
-              <td class="px-4 py-3.5 font-mono text-[12px] text-body whitespace-nowrap" x-text="r.unit"></td>
-              <td class="px-4 py-3.5 font-mono text-[12px] text-muted whitespace-nowrap" x-text="`${r.stock_min} / ${r.stock_max}`"></td>
-              <td class="px-4 py-3.5 text-right font-mono text-[12px] whitespace-nowrap">
+              <td class="px-4 py-3 font-mono text-[12px] text-body whitespace-nowrap" x-text="r.unit"></td>
+              <td class="px-4 py-3 font-mono text-[12px] text-muted whitespace-nowrap tabular" x-text="`${r.stock_min} / ${r.stock_max}`"></td>
+              <td class="px-4 py-3 text-right font-mono text-[12px] whitespace-nowrap tabular">
                 <span :class="r.need > 0 ? 'text-ink font-semibold' : 'text-faint'" x-text="r.need > 0 ? `+${r.need}` : '-'"></span>
               </td>
-              <td class="px-4 py-3.5 text-right whitespace-nowrap">
+              <td class="px-4 py-3 text-right whitespace-nowrap">
                 <div class="inline-flex items-center gap-1.5">
                   <button type="button" @click="toggleFlag(r)"
                           :title="r.flagged ? '{{ t.stock_flagged_btn }}' : '{{ t.stock_flag_btn }}'"
@@ -341,9 +499,18 @@
                     </svg>
                   </button>
                   {% if can_see_price %}
-                  <button type="button" @click="removeRow(r)"
-                          class="h-7 w-7 rounded-[6px] border border-transparent text-faint hover:text-danger hover:border-line inline-flex items-center justify-center t-surface cursor-pointer"
-                          title="Delete">×</button>
+                  <button type="button" @click="requestDelete(r)"
+                          :title="confirmDeleteId === r.id ? '{{ t.confirm_delete }}' : '{{ t.delete_btn }}'"
+                          :aria-label="confirmDeleteId === r.id ? '{{ t.confirm_delete }}' : '{{ t.delete_btn }}'"
+                          :class="confirmDeleteId === r.id
+                            ? 'h-7 px-2 border-danger/50 bg-danger/10 text-danger font-medium text-[11px]'
+                            : 'h-7 w-7 border-transparent text-faint hover:text-danger hover:border-line'"
+                          class="rounded-[6px] border inline-flex items-center justify-center t-surface cursor-pointer">
+                    <span x-show="confirmDeleteId === r.id" x-cloak>{{ t.confirm_delete }}</span>
+                    <svg x-show="confirmDeleteId !== r.id" class="w-3.5 h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                      <path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/>
+                    </svg>
+                  </button>
                   {% endif %}
                 </div>
               </td>

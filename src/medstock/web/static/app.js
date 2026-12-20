@@ -1,24 +1,117 @@
 /**
- * Client-side scroll controller and Assistant Markdown renderer.
- * Binds Lenis smooth scrolling to the central viewport while preserving native
- * scrolling in auxiliary panes marked with `data-lenis-prevent`.
+ * Client-side scroll controller, theme crossfade helper, clipboard utility,
+ * Assistant Markdown renderer, and 16 kHz mono WAV voice capture.
  */
-const stream = document.getElementById("center-stream");
-const content = document.getElementById("center-content");
 
-if (stream && content && typeof Lenis !== "undefined") {
-  const lenis = new Lenis({
-    wrapper: stream,
-    content: content,
-    smoothWheel: true,
-    duration: 0.9,
-  });
-  function raf(time) {
-    lenis.raf(time);
-    requestAnimationFrame(raf);
+window.MedStockScroll = (() => {
+  let lenis = null;
+  let rafId = null;
+
+  function prefersReducedMotion() {
+    return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
-  requestAnimationFrame(raf);
-}
+
+  function destroy() {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (lenis) {
+      try { lenis.destroy(); } catch (_) {}
+      lenis = null;
+    }
+  }
+
+  function init() {
+    destroy();
+    const stream = document.getElementById("center-stream");
+    const content = document.getElementById("center-content");
+    if (!stream || !content || typeof Lenis === "undefined" || prefersReducedMotion()) return;
+
+    lenis = new Lenis({
+      wrapper: stream,
+      content: content,
+      smoothWheel: true,
+      duration: 0.72,
+      easing: (t) => 1 - Math.pow(1 - t, 3),
+    });
+
+    const tick = (time) => {
+      if (!lenis) return;
+      lenis.raf(time);
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function resize() {
+    if (lenis && typeof lenis.resize === "function") {
+      lenis.resize();
+    }
+  }
+
+  function toBottom(immediate = false) {
+    const stream = document.getElementById("center-stream");
+    if (!stream) return;
+    resize();
+    const target = stream.scrollHeight;
+    if (lenis) {
+      lenis.scrollTo(target, { immediate: immediate || prefersReducedMotion(), duration: 0.45 });
+    } else {
+      stream.scrollTo({ top: target, behavior: immediate || prefersReducedMotion() ? "auto" : "smooth" });
+    }
+  }
+
+  function toTop(immediate = false) {
+    const stream = document.getElementById("center-stream");
+    if (!stream) return;
+    if (lenis) {
+      lenis.scrollTo(0, { immediate: immediate || prefersReducedMotion(), duration: 0.35 });
+    } else {
+      stream.scrollTo({ top: 0, behavior: immediate || prefersReducedMotion() ? "auto" : "smooth" });
+    }
+  }
+
+  return { init, destroy, resize, toBottom, toTop };
+})();
+
+window.MedStockTheme = {
+  toggle(isDark) {
+    const root = document.documentElement;
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!reduced) {
+      root.classList.add("theme-transitioning");
+      window.setTimeout(() => root.classList.remove("theme-transitioning"), 340);
+    }
+    root.classList.toggle("dark", isDark);
+    localStorage.setItem("theme", isDark ? "dark" : "light");
+  },
+};
+
+window.MedStockCopy = async function copyText(text) {
+  const val = String(text || "");
+  if (!val) return false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(val);
+      return true;
+    }
+  } catch (_) {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = val;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch (_) {
+    return false;
+  }
+};
 
 /** Render sanitized GitHub-Flavored Markdown (tables, headings, lists) in an Assistant reply. */
 window.renderMarkdown = function renderMarkdown(el) {
@@ -26,6 +119,7 @@ window.renderMarkdown = function renderMarkdown(el) {
   if (typeof marked === "undefined" || typeof DOMPurify === "undefined") return;
   marked.setOptions({ gfm: true, breaks: true });
   const raw = el.textContent || "";
+  el.dataset.mdRaw = raw;
   el.innerHTML = DOMPurify.sanitize(marked.parse(raw));
   el.classList.remove("whitespace-pre-wrap");
   el.querySelectorAll("table").forEach((tbl) => {
@@ -42,13 +136,27 @@ function renderAllMarkdown(root) {
   (root || document).querySelectorAll("[data-markdown]:not([data-md-rendered])").forEach(window.renderMarkdown);
 }
 
+window.MedStockScroll.init();
 renderAllMarkdown(document);
 
 document.body.addEventListener("htmx:afterSwap", (e) => {
-  renderAllMarkdown(e.target);
-  if (e.target && e.target.id === "chat-log") {
-    const s = document.getElementById("center-stream");
-    if (s) s.scrollTo({ top: s.scrollHeight, behavior: "smooth" });
+  const target = e.target;
+  if (target && target.id === "app-shell") {
+    window.MedStockScroll.init();
+  } else {
+    window.MedStockScroll.resize();
+  }
+  renderAllMarkdown(target);
+  if (target && target.id === "chat-log") {
+    window.setTimeout(() => window.MedStockScroll.toBottom(), 30);
+  }
+});
+
+document.body.addEventListener("htmx:afterSettle", (e) => {
+  if (e.target && e.target.id === "app-shell") {
+    window.MedStockScroll.init();
+  } else {
+    window.MedStockScroll.resize();
   }
 });
 
@@ -90,6 +198,13 @@ window.MedStockVoice = (() => {
     return new Blob([buf], { type: "audio/wav" });
   }
 
+  async function cleanup() {
+    if (proc) { proc.disconnect(); proc = null; }
+    if (source) { source.disconnect(); source = null; }
+    if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+    if (ctx) { try { await ctx.close(); } catch (_) {} ctx = null; }
+  }
+
   return {
     async start() {
       chunks = [];
@@ -103,16 +218,17 @@ window.MedStockVoice = (() => {
       proc.connect(ctx.destination);
     },
     async stop() {
-      if (proc) { proc.disconnect(); proc = null; }
-      if (source) { source.disconnect(); source = null; }
-      if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
-      if (ctx) { await ctx.close(); ctx = null; }
+      await cleanup();
       const total = chunks.reduce((n, c) => n + c.length, 0);
       const merged = new Float32Array(total);
       let pos = 0;
       for (const c of chunks) { merged.set(c, pos); pos += c.length; }
       chunks = [];
       return encodeWav(downsample(merged, inRate, 16000), 16000);
+    },
+    async cancel() {
+      await cleanup();
+      chunks = [];
     },
   };
 })();

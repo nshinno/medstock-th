@@ -1,27 +1,66 @@
-{# Grounded pharmacy advisor turn with transparent data-source verification chips. #}
-<div class="space-y-2 animate-enter">
+{# Clean production Pharmacy AI reply with collapsible Sources pill, 1-click Copy, and optional technical details. #}
+<div class="space-y-2.5 animate-enter" x-data="{ copied: false, showSources: false }">
   <div class="flex justify-end">
-    <div class="max-w-[85%] rounded-[12px] bg-ink text-on-primary px-3.5 py-2 text-[14px]">{{ question }}</div>
+    <div class="max-w-[85%] rounded-[14px] bg-ink text-on-primary px-4 py-2.5 text-[14px] whitespace-pre-wrap">{{ question }}</div>
   </div>
 
-  <div class="md-prose rounded-[12px] border border-line bg-surface p-4 text-[14px] leading-[1.65] text-ink whitespace-pre-wrap t-surface"
-       data-markdown x-init="window.renderMarkdown && window.renderMarkdown($el)">{{ answer }}</div>
+  <div class="group relative rounded-[14px] border border-line bg-surface card-surface p-4 sm:p-5 t-surface">
+    <div x-ref="answerBody"
+         class="md-prose text-[14px] leading-[1.65] text-ink whitespace-pre-wrap"
+         data-markdown x-init="window.renderMarkdown && window.renderMarkdown($el)">{{ answer }}</div>
 
-  {% if sources %}
-  <div class="flex flex-wrap items-center gap-1.5 px-1">
-    <span class="font-mono text-[10px] uppercase tracking-[0.04em] text-faint">{{ t.grounded_by }}:</span>
-    {% for src in sources %}
-    <span class="rounded-[4px] border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted">{{ src }}</span>
-    {% endfor %}
-  </div>
-  {% endif %}
+    <div class="mt-3.5 pt-2.5 border-t border-line/70 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-2 text-[11px] text-muted">
+        {% if sources %}
+        <button type="button" @click="showSources = !showSources"
+                :aria-expanded="showSources.toString()"
+                class="h-6 px-2 rounded-full border border-line bg-canvas text-[11px] font-medium text-muted hover:text-ink hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
+          <span class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true"></span>
+          <span>{{ t.sources_label }} ({{ sources|length }})</span>
+          <svg class="w-2.5 h-2.5 transition-transform duration-150" :class="showSources ? 'rotate-180' : ''" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M3 4.5L6 7.5l3-3"/>
+          </svg>
+        </button>
+        {% endif %}
 
-  <div class="flex flex-wrap items-center gap-2 px-1 text-[11px] text-muted">
-    <span class="h-1.5 w-1.5 rounded-full {% if llm_ok %}bg-success{% else %}bg-warn{% endif %}"></span>
-    <span class="font-mono">{{ model_used }}</span>
-    <span>·</span>
-    <span class="font-mono">{{ '%.1f'|format(duration_ms / 1000) }}s</span>
-    <span>·</span>
-    <span class="font-mono">{{ timestamp }}</span>
+        <!-- Developer telemetry hidden in production unless Technical details is enabled in Preferences -->
+        <span x-show="showRawTraces" x-cloak class="inline-flex items-center gap-1.5 font-mono text-[10px] text-faint">
+          <span class="h-1.5 w-1.5 rounded-full {% if llm_ok %}bg-success{% else %}bg-warn{% endif %}" aria-hidden="true"></span>
+          <span>{{ model_used }}</span>
+          <span aria-hidden="true">·</span>
+          <span>{{ '%.1f'|format(duration_ms / 1000) }}s</span>
+          <span aria-hidden="true">·</span>
+          <span>{{ timestamp }}</span>
+        </span>
+      </div>
+
+      <button type="button"
+              @click="
+                const txt = $refs.answerBody.dataset.mdRaw || $refs.answerBody.textContent || '';
+                window.MedStockCopy && window.MedStockCopy(txt);
+                copied = true;
+                const shell = document.getElementById('app-shell');
+                if (shell && window.Alpine) Alpine.$data(shell).notify('{{ t.toast_copied }}', 'info');
+                setTimeout(() => copied = false, 1600);
+              "
+              class="h-6 px-2.5 rounded-[6px] border border-line bg-canvas text-[11px] font-medium text-muted hover:text-ink hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
+        <svg x-show="!copied" class="w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/>
+          <path d="M3.5 10.5h-.5a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/>
+        </svg>
+        <svg x-show="copied" x-cloak class="w-3 h-3 text-success" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3.5 8.5l3 3 6-6.5"/>
+        </svg>
+        <span x-text="copied ? '{{ t.copied_btn }}' : '{{ t.copy_btn }}'">{{ t.copy_btn }}</span>
+      </button>
+    </div>
+
+    {% if sources %}
+    <div x-show="showSources" x-cloak class="mt-2.5 flex flex-wrap items-center gap-1.5 animate-drawer">
+      {% for src in sources %}
+      <span class="rounded-[5px] border border-line bg-canvas px-2 py-0.5 font-mono text-[10px] leading-none text-muted">{{ src }}</span>
+      {% endfor %}
+    </div>
+    {% endif %}
   </div>
 </div>

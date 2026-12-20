@@ -3,109 +3,57 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MedStock — Supplier Harness</title>
+<title>MedStock</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%230f766e' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.7 2.8a3.2 3.2 0 0 1 4.5 4.5l-5.9 5.9a3.2 3.2 0 0 1-4.5-4.5l5.9-5.9Z'/%3E%3Cpath d='M6.4 6.1l4.5 4.5'/%3E%3C/svg%3E">
 <script>
   (function () {
     const saved = localStorage.getItem("theme");
-    const dark = saved ? saved === "dark" : true;
+    const dark = saved ? saved === "dark" : false;
     document.documentElement.classList.toggle("dark", dark);
   })();
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
-<style>
-  :root {
-    --canvas: #f3f4f6;
-    --surface: #ffffff;
-    --subtle: #eaedf0;
-    --ink: #111827;
-    --on-primary: #ffffff;
-    --body: #374151;
-    --muted: #52525b;
-    --faint: #6b7280;
-    --line: #d4d4d8;
-    --line-strong: #a1a1aa;
-    --accent: #0070f3;
-    --success: #059669;
-    --warn: #d97706;
-    --danger: #dc2626;
-    --ease: cubic-bezier(0.16, 1, 0.3, 1);
-    color-scheme: light;
-  }
-  .dark {
-    --canvas: #0a0a0a;
-    --surface: #111111;
-    --subtle: #171717;
-    --ink: #ededed;
-    --on-primary: #0a0a0a;
-    --body: #a1a1a1;
-    --muted: #888888;
-    --faint: #666666;
-    --line: #242424;
-    --line-strong: #363636;
-    --accent: #3291ff;
-    --success: #10b981;
-    --warn: #f5a623;
-    --danger: #ff4d4f;
-    color-scheme: dark;
-  }
-  [x-cloak] { display: none !important; }
-  .htmx-indicator { display: none; }
-  .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: flex; }
-</style>
-<script src="https://cdn.tailwindcss.com"></script>
-<script>
-  tailwind.config = {
-    darkMode: "class",
-    theme: {
-      extend: {
-        colors: {
-          canvas: "var(--canvas)",
-          surface: "var(--surface)",
-          subtle: "var(--subtle)",
-          ink: "var(--ink)",
-          "on-primary": "var(--on-primary)",
-          body: "var(--body)",
-          muted: "var(--muted)",
-          faint: "var(--faint)",
-          line: "var(--line)",
-          "line-strong": "var(--line-strong)",
-          accent: "var(--accent)",
-          success: "var(--success)",
-          warn: "var(--warn)",
-          danger: "var(--danger)",
-        },
-        fontFamily: {
-          sans: ["Geist", "Inter", "Arial", "sans-serif"],
-          mono: ["Geist Mono", "ui-monospace", "SFMono-Regular", "Menlo", "monospace"],
-        },
-      },
-    },
-  };
-</script>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=IBM+Plex+Sans+Thai:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="/static/vendor/lenis.css">
-<link rel="stylesheet" href="/static/style.css?v=9">
+<link rel="stylesheet" href="/static/tailwind.css?v=2">
+<link rel="stylesheet" href="/static/style.css?v=12">
 <script src="https://unpkg.com/htmx.org@2.0.4"></script>
 <script src="https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
 </head>
-<body class="h-screen overflow-hidden bg-canvas text-ink t-surface">
-<div id="app-shell" class="h-screen overflow-hidden flex flex-col bg-canvas text-ink t-surface"
+<body class="h-screen overflow-hidden bg-canvas text-ink">
+{% set low_alert_count = stock_items|selectattr('status', 'in', ['out', 'low'])|list|length %}
+{% set low_stock_names = stock_items|selectattr('status', 'in', ['out', 'low'])|map(attribute='name')|list %}
+{% set ok_supplier_count = suppliers|selectattr('state', 'equalto', 'ok')|list|length %}
+{% set total_supplier_count = suppliers|length %}
+<div id="app-shell" class="h-screen overflow-hidden flex bg-canvas text-ink"
       @login-toast.window="notify($event.detail.value || $event.detail)"
       @supplier-saved.window="document.querySelectorAll('[data-relogin-sid=' + JSON.stringify($event.detail.value || $event.detail) + ']').forEach(el => el.remove())"
+      @resize.window="handleResize()"
       x-data="{
         tab: sessionStorage.getItem('ui_tab') || 'search',
-        leftOpen: sessionStorage.getItem('ui_left') !== '0',
-        rightOpen: sessionStorage.getItem('ui_right') === '1',
+        isDesktop: window.innerWidth >= 1024,
+        leftOpen: window.innerWidth >= 1024 ? sessionStorage.getItem('ui_left') !== '0' : false,
+        suppliersOpen: false,
+        settingsOpen: false,
+        searchOptsOpen: false,
+        extendedOpt: false,
+        liveOpt: false,
+        showRawTraces: localStorage.getItem('ui_raw_traces') === '1',
         pendingApproval: false,
-        authOpen: false,
+        cmdOpen: false,
+        cmdQuery: '',
+        cmdActive: 0,
         searching: false,
+        showSearchLoader: false,
+        _loaderDelay: null,
         searchElapsed: '0.0',
         searchStageIdx: 0,
         searchStages: ['{{ t.stage_1 }}', '{{ t.stage_2 }}', '{{ t.stage_3 }}'],
         _searchTimer: null,
+        hasChatTurns: false,
         sendingChat: false,
         pendingMessage: '',
         recordingVoice: false,
@@ -113,22 +61,110 @@
         voiceSec: 0,
         _voiceTimer: null,
         toast: '',
+        toastType: 'success',
         _toastTimer: null,
-        items: (window.__INITIAL_ITEMS__ && window.__INITIAL_ITEMS__.length) ? window.__INITIAL_ITEMS__ : [{ name: '', suggestions: [], activeIdx: -1, open: false }],
+        items: (window.__INITIAL_ITEMS__ && window.__INITIAL_ITEMS__.length) ? window.__INITIAL_ITEMS__ : [{ name: '', suggestions: [], activeIdx: -1, open: false, _reqId: 0 }],
         selectedModel: (function () {
           const s = localStorage.getItem('ollama_model');
           return (s && (window.__OLLAMA_MODELS__ || []).includes(s)) ? s : '{{ default_model }}';
         })(),
         dark: document.documentElement.classList.contains('dark'),
-        setTab(v) { this.tab = v; sessionStorage.setItem('ui_tab', v); },
-        toggleLeft() { this.leftOpen = !this.leftOpen; sessionStorage.setItem('ui_left', this.leftOpen ? '1' : '0'); },
-        toggleRight() { this.rightOpen = !this.rightOpen; sessionStorage.setItem('ui_right', this.rightOpen ? '1' : '0'); },
+        handleResize() {
+          const nowDesktop = window.innerWidth >= 1024;
+          if (nowDesktop !== this.isDesktop) {
+            this.isDesktop = nowDesktop;
+            this.leftOpen = nowDesktop ? (sessionStorage.getItem('ui_left') !== '0') : false;
+          }
+        },
+        setTab(v) {
+          this.closeMobileDrawers();
+          if (this.tab === v) return;
+          this.tab = v;
+          sessionStorage.setItem('ui_tab', v);
+          this.$nextTick(() => {
+            if (window.MedStockScroll) {
+              if (v === 'chat' && this.hasChatTurns) window.MedStockScroll.toBottom(true);
+              else window.MedStockScroll.toTop(true);
+              window.MedStockScroll.resize();
+            }
+          });
+        },
+        toggleLeft() {
+          this.leftOpen = !this.leftOpen;
+          if (this.isDesktop) sessionStorage.setItem('ui_left', this.leftOpen ? '1' : '0');
+        },
+        closeMobileDrawers() {
+          if (!this.isDesktop) this.leftOpen = false;
+        },
+        toggleRawTraces() {
+          this.showRawTraces = !this.showRawTraces;
+          localStorage.setItem('ui_raw_traces', this.showRawTraces ? '1' : '0');
+        },
+        openCmd() {
+          this.cmdOpen = true;
+          this.cmdQuery = '';
+          this.cmdActive = 0;
+          this.$nextTick(() => {
+            const el = document.getElementById('cmd-input');
+            if (el) el.focus();
+          });
+        },
+        get cmdItems() {
+          const q = this.cmdQuery.trim().toLowerCase();
+          const actions = [
+            { id: 'act-new', group: '{{ t.cmd_group_actions }}', label: '{{ t.cmd_action_new_search }}', meta: '/', type: 'action', run: () => this.resetSearch() },
+            { id: 'act-search', group: '{{ t.cmd_group_actions }}', label: '{{ t.cmd_action_tab_search }}', meta: 'View', type: 'action', run: () => this.setTab('search') },
+            { id: 'act-stock', group: '{{ t.cmd_group_actions }}', label: '{{ t.cmd_action_tab_stock }}', meta: 'View', type: 'action', run: () => this.setTab('stock') },
+            { id: 'act-chat', group: '{{ t.cmd_group_actions }}', label: '{{ t.cmd_action_tab_chat }}', meta: 'View', type: 'action', run: () => this.setTab('chat') },
+            { id: 'act-suppliers', group: '{{ t.cmd_group_actions }}', label: '{{ t.suppliers_modal_title }}', meta: '{{ ok_supplier_count }}/{{ total_supplier_count }}', type: 'action', run: () => { this.suppliersOpen = true; } },
+            { id: 'act-settings', group: '{{ t.cmd_group_actions }}', label: '{{ t.settings_title }}', meta: '', type: 'action', run: () => { this.settingsOpen = true; } },
+            { id: 'act-theme', group: '{{ t.cmd_group_actions }}', label: '{{ t.cmd_action_toggle_theme }}', meta: this.dark ? '{{ t.dark }}' : '{{ t.light }}', type: 'action', run: () => this.toggleTheme() },
+            { id: 'act-lang', group: '{{ t.cmd_group_actions }}', label: '{{ t.cmd_action_toggle_lang }}', meta: '{{ lang|upper }}', type: 'action', run: () => {
+              const btn = document.getElementById('{{ 'lang-btn-th' if lang == 'en' else 'lang-btn-en' }}');
+              if (btn) btn.click();
+            }},
+          ];
+          const recent = (window.__CMD_HISTORY__ || []).map((h, i) => ({
+            id: `hist-${i}`,
+            group: '{{ t.cmd_group_recent }}',
+            label: h.query,
+            meta: `${h.count} {{ t.items_suffix }} · ${h.timestamp}`,
+            type: 'history',
+            run: () => this.searchCorrected(h.query),
+          }));
+          const stock = (window.__CMD_STOCK__ || []).map((s, i) => ({
+            id: `stk-${i}`,
+            group: '{{ t.cmd_group_stock }}',
+            label: s.name,
+            meta: `${s.qty} ${s.unit}`,
+            status: s.status,
+            type: 'stock',
+            run: () => this.searchFromStock([s.name]),
+          }));
+          const all = [...actions, ...recent, ...stock];
+          const filtered = q
+            ? all.filter(x => `${x.label} ${x.meta || ''} ${x.group}`.toLowerCase().includes(q))
+            : [...actions, ...recent.slice(0, 4), ...stock.slice(0, 6)];
+          return filtered.slice(0, 14);
+        },
+        runCmd(item) {
+          if (!item) return;
+          this.cmdOpen = false;
+          this.cmdQuery = '';
+          item.run();
+        },
         startSearchAnim() {
+          this.searchOptsOpen = false;
           this.searching = true;
+          this.showSearchLoader = false;
           this.searchStageIdx = 0;
           const started = performance.now();
           this.searchElapsed = '0.0';
+          clearTimeout(this._loaderDelay);
           clearInterval(this._searchTimer);
+          this._loaderDelay = setTimeout(() => {
+            if (this.searching) this.showSearchLoader = true;
+          }, 220);
           this._searchTimer = setInterval(() => {
             const sec = (performance.now() - started) / 1000;
             this.searchElapsed = sec.toFixed(1);
@@ -137,21 +173,28 @@
         },
         stopSearchAnim(ok) {
           this.searching = false;
+          this.showSearchLoader = false;
+          clearTimeout(this._loaderDelay);
           clearInterval(this._searchTimer);
-          if (ok) this.notify('{{ t.toast_search_done }}');
+          if (ok) this.notify('{{ t.toast_search_done }}', 'success');
         },
-        notify(msg) {
+        notify(msg, type = 'success') {
+          if (!msg) return;
           this.toast = msg;
+          this.toastType = type;
           clearTimeout(this._toastTimer);
-          this._toastTimer = setTimeout(() => { this.toast = ''; }, 2400);
+          this._toastTimer = setTimeout(() => { this.toast = ''; }, 2600);
         },
         toggleTheme() {
           this.dark = !this.dark;
-          document.documentElement.classList.toggle('dark', this.dark);
-          localStorage.setItem('theme', this.dark ? 'dark' : 'light');
+          if (window.MedStockTheme) window.MedStockTheme.toggle(this.dark);
+          else {
+            document.documentElement.classList.toggle('dark', this.dark);
+            localStorage.setItem('theme', this.dark ? 'dark' : 'light');
+          }
         },
         addItem() {
-          this.items.push({ name: '', suggestions: [], activeIdx: -1, open: false });
+          this.items.push({ name: '', suggestions: [], activeIdx: -1, open: false, _reqId: 0 });
           this.$nextTick(() => {
             const inputs = document.querySelectorAll('#search-form input[name=medicine_name]');
             if (inputs.length) inputs[inputs.length - 1].focus();
@@ -160,16 +203,26 @@
         removeItem(index) {
           if (this.items.length > 1) this.items.splice(index, 1);
         },
+        clearItem(item) {
+          item.name = '';
+          item.suggestions = [];
+          item.open = false;
+          item.activeIdx = -1;
+        },
         async fetchSuggestions(item) {
           const q = (item.name || '').trim();
+          const reqId = (item._reqId || 0) + 1;
+          item._reqId = reqId;
           if (!q) { item.suggestions = []; item.open = false; item.activeIdx = -1; return; }
           try {
             const res = await fetch(`/api/suggest?q=${encodeURIComponent(q)}`);
             const data = await res.json();
+            if (item._reqId !== reqId) return;
             item.suggestions = data.items || (data.suggestions || []).map(name => ({ name, subtitle: '', source: 'catalog' }));
             item.open = item.suggestions.length > 0;
             item.activeIdx = -1;
           } catch (e) {
+            if (item._reqId !== reqId) return;
             item.suggestions = []; item.open = false;
           }
         },
@@ -181,7 +234,7 @@
         },
         searchCorrected(name) {
           this.setTab('search');
-          this.items = [{ name, suggestions: [], activeIdx: -1, open: false }];
+          this.items = [{ name, suggestions: [], activeIdx: -1, open: false, _reqId: 0 }];
           this.$nextTick(() => {
             const form = document.getElementById('search-form');
             if (form) form.requestSubmit();
@@ -189,8 +242,9 @@
         },
         resetSearch() {
           this.setTab('search');
-          this.items = [{ name: '', suggestions: [], activeIdx: -1, open: false }];
-          this.notify('{{ t.toast_new_search }}');
+          this.closeMobileDrawers();
+          this.items = [{ name: '', suggestions: [], activeIdx: -1, open: false, _reqId: 0 }];
+          this.notify('{{ t.toast_new_search }}', 'info');
           this.$nextTick(() => {
             const inp = document.querySelector('#search-form input[name=medicine_name]');
             if (inp) inp.focus();
@@ -198,27 +252,87 @@
         },
         fillSearch(query) {
           this.setTab('search');
+          this.closeMobileDrawers();
           const parts = query.split(',').map(s => s.trim()).filter(Boolean);
           this.items = parts.length > 1
-            ? parts.map(name => ({ name, suggestions: [], activeIdx: -1, open: false }))
-            : [{ name: query, suggestions: [], activeIdx: -1, open: false }];
-          this.notify('{{ t.toast_loaded_history }}');
+            ? parts.map(name => ({ name, suggestions: [], activeIdx: -1, open: false, _reqId: 0 }))
+            : [{ name: query, suggestions: [], activeIdx: -1, open: false, _reqId: 0 }];
+          this.notify('{{ t.toast_loaded_history }}', 'info');
         },
         searchFromStock(names) {
           const clean = (names || []).map(s => String(s).trim()).filter(Boolean);
           if (!clean.length) return;
           this.setTab('search');
-          this.items = clean.map(name => ({ name, suggestions: [], activeIdx: -1, open: false }));
+          this.closeMobileDrawers();
+          this.items = clean.map(name => ({ name, suggestions: [], activeIdx: -1, open: false, _reqId: 0 }));
           this.$nextTick(() => {
             const form = document.getElementById('search-form');
             if (form) form.requestSubmit();
           });
         },
+        sendQuickPrompt(prompt) {
+          const f = document.getElementById('chat-form');
+          const inp = f && f.querySelector('textarea[name=message]');
+          if (!f || !inp) return;
+          inp.value = prompt;
+          inp.dispatchEvent(new Event('input'));
+          f.requestSubmit();
+        },
         approveRefresh() {
           this.pendingApproval = false;
-          this.tab = 'search';
-          const form = document.getElementById('search-form');
-          if (form) form.requestSubmit();
+          this.setTab('search');
+          this.$nextTick(() => {
+            const form = document.getElementById('search-form');
+            if (form) form.requestSubmit();
+          });
+        },
+        focusSearchShortcut(e) {
+          if (this.cmdOpen || this.suppliersOpen || this.settingsOpen) return;
+          const tag = (e.target && e.target.tagName) || '';
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+          e.preventDefault();
+          const doFocus = () => {
+            const inp = document.querySelector('#search-form input[name=medicine_name]');
+            if (inp) { inp.focus(); inp.select(); }
+          };
+          if (this.tab === 'search') {
+            doFocus();
+          } else {
+            this.setTab('search');
+            this.$nextTick(doFocus);
+          }
+        },
+        handleGlobalKey(e) {
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+            e.preventDefault();
+            if (this.cmdOpen) this.cmdOpen = false;
+            else {
+              this.suppliersOpen = false;
+              this.settingsOpen = false;
+              this.openCmd();
+            }
+            return;
+          }
+          if (e.key === '/') {
+            this.focusSearchShortcut(e);
+          }
+        },
+        handleEscape() {
+          if (this.cmdOpen) { this.cmdOpen = false; return; }
+          if (this.suppliersOpen) { this.suppliersOpen = false; return; }
+          if (this.settingsOpen) { this.settingsOpen = false; return; }
+          if (this.searchOptsOpen) { this.searchOptsOpen = false; return; }
+          if (this.pendingApproval) { this.pendingApproval = false; return; }
+          if (this.recordingVoice) { this.cancelVoice(); return; }
+          this.closeMobileDrawers();
+        },
+        async cancelVoice() {
+          clearInterval(this._voiceTimer);
+          this.recordingVoice = false;
+          this.voiceSec = 0;
+          if (window.MedStockVoice && window.MedStockVoice.cancel) {
+            await window.MedStockVoice.cancel();
+          }
         },
         async toggleVoice() {
           if (this.transcribingVoice || this.sendingChat) return;
@@ -230,7 +344,7 @@
               clearInterval(this._voiceTimer);
               this._voiceTimer = setInterval(() => { this.voiceSec += 1; }, 1000);
             } catch (e) {
-              this.notify('Microphone permission denied or unavailable.');
+              this.notify('{{ t.toast_mic_denied }}', 'error');
             }
             return;
           }
@@ -244,227 +358,264 @@
             const res = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
             const data = await res.json();
             if (data.ok && data.text) {
-              const inp = document.querySelector('#chat-form input[name=message]');
+              const inp = document.querySelector('#chat-form textarea[name=message]');
               if (inp) {
                 inp.value = (inp.value ? inp.value + ' ' : '') + data.text;
+                inp.dispatchEvent(new Event('input'));
                 inp.focus();
               }
             } else {
-              this.notify(data.error || 'Could not recognize speech.');
+              this.notify(data.error || '{{ t.toast_voice_empty }}', 'error');
             }
           } catch (e) {
-            this.notify('Voice transcription failed.');
+            this.notify('{{ t.toast_voice_failed }}', 'error');
           }
           this.transcribingVoice = false;
         }
       }"
+      @keydown.window="handleGlobalKey($event)"
       @keydown.window.meta.enter="if (pendingApproval) { $event.preventDefault(); approveRefresh(); }"
       @keydown.window.ctrl.enter="if (pendingApproval) { $event.preventDefault(); approveRefresh(); }"
-      @keydown.window.escape="if (pendingApproval) { pendingApproval = false; }">
+      @keydown.window.escape="handleEscape()">
 
-<!-- Top Navigation Bar (48px) -->
-<header class="h-12 shrink-0 border-b border-line bg-canvas px-3 flex items-center justify-between t-surface">
-  <div class="flex items-center gap-2.5">
-    <button type="button" @click="toggleLeft()"
-            :aria-expanded="leftOpen" aria-label="Toggle left rail"
-            class="h-7 w-7 rounded-[6px] border border-line bg-surface text-body hover:text-ink hover:border-line-strong flex items-center justify-center t-surface cursor-pointer">
-      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-        <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
-        <path d="M6 2.5v11"/>
-      </svg>
-    </button>
+  <!-- Mobile / Tablet Sidebar Backdrop -->
+  <div x-show="!isDesktop && leftOpen" x-cloak
+       x-transition:enter="transition ease-out duration-200"
+       x-transition:enter-start="opacity-0"
+       x-transition:enter-end="opacity-100"
+       x-transition:leave="transition ease-in duration-150"
+       x-transition:leave-start="opacity-100"
+       x-transition:leave-end="opacity-0"
+       @click="closeMobileDrawers()"
+       class="fixed inset-0 z-30 bg-black/45 backdrop-blur-[2px] lg:hidden"
+       aria-hidden="true"></div>
 
-    <div class="flex items-center gap-2 pr-2">
-      <svg class="w-4 h-4 text-ink" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M9.7 2.8a3.2 3.2 0 0 1 4.5 4.5l-5.9 5.9a3.2 3.2 0 0 1-4.5-4.5l5.9-5.9Z"/>
-        <path d="M6.4 6.1l4.5 4.5"/>
-      </svg>
-      <span class="text-[15px] font-semibold tracking-[-0.02em] text-ink">MedStock</span>
-      <span class="hidden sm:inline text-[11px] font-medium text-muted border border-line rounded-[6px] px-2 py-0.5 bg-surface">{{ t.safe_badge }}</span>
-    </div>
-
-    <div class="h-4 w-px bg-line hidden sm:block"></div>
-
-    <!-- Alpine.js Tab Switcher -->
-    <nav class="flex items-center gap-1" aria-label="Workspace views">
-      <button type="button" @click="setTab('search')"
-              :class="tab === 'search' ? 'bg-surface text-ink border-line' : 'border-transparent text-body hover:text-ink'"
-              class="h-7 px-2.5 rounded-[6px] border text-[13px] font-medium t-surface cursor-pointer">
-        {{ t.tab_search }}
-      </button>
-      <button type="button" @click="setTab('stock')"
-              :class="tab === 'stock' ? 'bg-surface text-ink border-line' : 'border-transparent text-body hover:text-ink'"
-              class="h-7 px-2.5 rounded-[6px] border text-[13px] font-medium t-surface cursor-pointer">
-        {{ t.tab_stock }}
-      </button>
-      <button type="button" @click="setTab('chat')"
-              :class="tab === 'chat' ? 'bg-surface text-ink border-line' : 'border-transparent text-body hover:text-ink'"
-              class="h-7 px-2.5 rounded-[6px] border text-[13px] font-medium t-surface cursor-pointer">
-        {{ t.tab_assistant }}
-      </button>
-    </nav>
-  </div>
-
-  <!-- Right Controls: Role Switcher + Flicker-free HTMX Language Switch + Theme Switch + Inspector Toggle -->
-  <div class="flex items-center gap-3 shrink-0">
-    <div class="relative" @click.outside="authOpen = false">
-      <button type="button" @click="authOpen = !authOpen"
-              class="h-7 px-2.5 rounded-[6px] border border-line bg-surface text-[12px] font-medium text-ink hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
-        <span class="h-1.5 w-1.5 rounded-full {% if user.role == 'owner' %}bg-success{% else %}bg-accent{% endif %}"></span>
-        <span>{% if user.role == 'owner' %}{{ t.role_owner }}{% else %}{{ t.role_staff }}{% endif %}</span>
-        <svg class="w-3 h-3 text-muted" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
-          <path d="M3 4.5L6 7.5l3-3"/>
-        </svg>
-      </button>
-      <div x-show="authOpen" x-cloak
-           class="absolute right-0 mt-1.5 z-50 w-60 rounded-[10px] border border-line bg-surface p-3 shadow-[0_8px_24px_rgba(0,0,0,0.14)] space-y-2.5">
-        <div class="space-y-0.5">
-          <div class="text-[13px] font-semibold text-ink">{{ user.display_name }}</div>
-          <div class="font-mono text-[11px] text-muted">@{{ user.username }} · {% if user.role == 'owner' %}{{ t.role_owner }}{% else %}{{ t.role_staff }}{% endif %}</div>
-        </div>
-        <div class="border-t border-line pt-2.5">
-          <form method="post" action="/api/auth/logout">
-            <button type="submit"
-                    class="w-full h-8 rounded-[6px] border border-line bg-canvas text-[12px] font-medium text-danger hover:bg-danger/10 hover:border-danger/40 t-surface cursor-pointer">
-              Sign out
-            </button>
-          </form>
-        </div>
-      </div>
-    </div>
-
-    <div class="relative inline-flex items-center rounded-[6px] border border-line bg-surface p-0.5 font-mono text-[11px]" role="group" aria-label="Language switch">
-      <button type="button"
-              hx-get="/lang/en" hx-select="#app-shell" hx-target="#app-shell" hx-swap="outerHTML transition:true"
-              class="w-7 text-center py-0.5 rounded-[4px] t-surface cursor-pointer {% if lang == 'en' %}bg-ink text-on-primary font-medium{% else %}text-muted hover:text-ink{% endif %}">
-        EN
-      </button>
-      <button type="button"
-              hx-get="/lang/th" hx-select="#app-shell" hx-target="#app-shell" hx-swap="outerHTML transition:true"
-              class="w-7 text-center py-0.5 rounded-[4px] t-surface cursor-pointer {% if lang == 'th' %}bg-ink text-on-primary font-medium{% else %}text-muted hover:text-ink{% endif %}">
-        TH
-      </button>
-    </div>
-
-    <div class="flex items-center gap-2 shrink-0">
-      <span class="hidden sm:inline-block w-10 text-right text-[12px] font-medium text-muted select-none" x-text="dark ? '{{ t.dark }}' : '{{ t.light }}'"></span>
-      <button type="button" role="switch" :aria-checked="dark.toString()" @click="toggleTheme()"
-              :aria-label="dark ? 'Switch to light mode' : 'Switch to dark mode'"
-              class="apple-switch shrink-0">
-        <span class="apple-switch-thumb pointer-events-none"></span>
-      </button>
-    </div>
-
-    <button type="button" @click="toggleRight()"
-            :aria-expanded="rightOpen" aria-label="Toggle inspector panel"
-            class="h-7 w-7 rounded-[6px] border border-line bg-surface text-body hover:text-ink hover:border-line-strong flex items-center justify-center t-surface cursor-pointer">
-      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-        <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
-        <path d="M10 2.5v11"/>
-      </svg>
-    </button>
-  </div>
-</header>
-
-<!-- 3-Pane Harness Workspace -->
-<div class="flex-1 flex min-h-0 overflow-hidden">
-
-  <!-- Pane 1: Left Rail (240px, smooth gliding collapse) -->
-  <aside :class="leftOpen ? 'w-[240px] opacity-100 border-r border-line' : 'w-0 opacity-0 border-r-0 pointer-events-none'"
+  <!-- Pane 1: Clean Production Left Navigation Sidebar -->
+  <aside :class="isDesktop
+           ? (leftOpen ? 'w-[248px] opacity-100 border-r border-line' : 'w-0 opacity-0 border-r-0 pointer-events-none')
+           : (leftOpen ? 'fixed inset-y-0 left-0 z-40 w-[272px] translate-x-0 opacity-100 border-r border-line shadow-[16px_0_40px_rgba(0,0,0,0.22)]' : 'fixed inset-y-0 left-0 z-40 w-[272px] -translate-x-full opacity-0 pointer-events-none')"
          class="shrink-0 bg-canvas flex flex-col overflow-hidden t-rail"
          data-lenis-prevent>
-    <div class="w-[240px] flex-1 flex flex-col overflow-y-auto">
-    <div class="p-3 border-b border-line">
-      <button type="button"
-              @click="resetSearch()"
-              hx-post="/api/session/new"
-              hx-target="#results"
-              hx-swap="innerHTML"
-              class="w-full h-8 px-3 rounded-[6px] border border-line bg-surface text-[12px] font-medium text-ink hover:bg-subtle hover:border-line-strong inline-flex items-center justify-center gap-1.5 t-surface cursor-pointer">
-        <svg class="w-3.5 h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5">
-          <path d="M7 2.5v9M2.5 7h9"/>
-        </svg>
-        <span>{{ t.new_search }}</span>
-      </button>
-    </div>
+    <div class="w-[248px] lg:w-[248px] max-w-full flex-1 flex flex-col min-h-0">
 
-    <div class="p-3 border-b border-line">
-      <div class="flex items-center justify-between mb-2">
-        <span class="font-mono text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ t.suppliers }}</span>
-        <div class="flex items-center gap-1.5">
-          <span id="supplier-count" class="font-mono text-[11px] text-muted">{{ suppliers|selectattr('state', 'equalto', 'ok')|list|length }}/{{ suppliers|length }}</span>
-          <button type="button"
-                  hx-post="/api/suppliers/check"
-                  hx-target="#supplier-rail"
-                  hx-swap="innerHTML"
-                  hx-disabled-elt="this"
-                  title="{{ t.check_suppliers }}"
-                  aria-label="{{ t.check_suppliers }}"
-                  class="h-5 w-5 rounded-[4px] border border-transparent text-muted hover:text-ink hover:border-line hover:bg-surface inline-flex items-center justify-center t-surface cursor-pointer disabled:opacity-40">
-            <svg class="w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/>
-              <path d="M13.5 2.5v2.8h-2.8"/>
+      <!-- Brand Header -->
+      <div class="h-[52px] shrink-0 px-3.5 flex items-center justify-between border-b border-line/70">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="h-7 w-7 rounded-[8px] border border-accent/30 bg-accent/10 flex items-center justify-center text-accent shrink-0">
+            <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9.7 2.8a3.2 3.2 0 0 1 4.5 4.5l-5.9 5.9a3.2 3.2 0 0 1-4.5-4.5l5.9-5.9Z"/>
+              <path d="M6.4 6.1l4.5 4.5"/>
             </svg>
-          </button>
+          </div>
+          <span class="text-[15px] font-semibold tracking-[-0.02em] text-ink truncate">MedStock</span>
         </div>
-      </div>
-      <ul id="supplier-rail" class="space-y-0.5">
-        {% include "partials/suppliers_rail.html" %}
-      </ul>
-    </div>
 
-    <div class="p-3 flex-1">
-      <div class="flex items-center justify-between mb-2">
-        <span class="font-mono text-[11px] font-medium uppercase tracking-[0.04em] text-muted">{{ t.session_history }}</span>
-        <button type="button"
-                hx-delete="/api/history"
-                hx-target="#history-rail"
-                hx-swap="innerHTML"
-                hx-on::after-request="Alpine.$data(document.getElementById('app-shell')).notify('{{ t.toast_history_cleared }}')"
-                class="font-mono text-[11px] text-muted hover:text-danger t-surface cursor-pointer">
-          {{ t.clear_history }}
+        <button type="button" @click="toggleLeft()"
+                aria-label="Collapse sidebar"
+                class="h-7 w-7 rounded-[6px] text-muted hover:text-ink hover:bg-subtle flex items-center justify-center t-surface cursor-pointer">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+            <path d="M6 2.5v11"/>
+          </svg>
         </button>
       </div>
-      <div id="history-rail" class="space-y-1">
-        {% include "partials/history.html" %}
+
+      <!-- Primary Workspace Navigation -->
+      <nav class="p-2.5 space-y-0.5 border-b border-line/70" aria-label="Workspace views">
+        <button type="button" @click="setTab('search')"
+                :aria-current="tab === 'search' ? 'page' : false"
+                :class="tab === 'search' ? 'bg-surface text-ink border-line card-surface font-medium' : 'border-transparent text-body hover:text-ink hover:bg-subtle/70'"
+                class="w-full h-9 px-2.5 rounded-[8px] border text-[13px] flex items-center gap-2.5 t-surface cursor-pointer">
+          <svg class="w-4 h-4 shrink-0" :class="tab === 'search' ? 'text-accent' : 'text-muted'" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <circle cx="7.25" cy="7.25" r="4.5"/>
+            <path d="M10.75 10.75L14 14"/>
+          </svg>
+          <span class="truncate">{{ t.tab_search }}</span>
+        </button>
+
+        <button type="button" @click="setTab('stock')"
+                :aria-current="tab === 'stock' ? 'page' : false"
+                :class="tab === 'stock' ? 'bg-surface text-ink border-line card-surface font-medium' : 'border-transparent text-body hover:text-ink hover:bg-subtle/70'"
+                class="w-full h-9 px-2.5 rounded-[8px] border text-[13px] flex items-center justify-between gap-2 t-surface cursor-pointer">
+          <span class="flex items-center gap-2.5 min-w-0">
+            <svg class="w-4 h-4 shrink-0" :class="tab === 'stock' ? 'text-accent' : 'text-muted'" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 5.2L8 2.5l5.5 2.7v5.6L8 13.5l-5.5-2.7V5.2Z"/>
+              <path d="M2.5 5.2L8 8l5.5-2.8M8 8v5.5"/>
+            </svg>
+            <span class="truncate">{{ t.tab_stock }}</span>
+          </span>
+          {% if low_alert_count > 0 %}
+          <span class="rounded-full bg-warn/15 text-warn font-mono text-[10px] font-medium leading-none px-1.5 py-0.5 shrink-0">{{ low_alert_count }}</span>
+          {% endif %}
+        </button>
+
+        <button type="button" @click="setTab('chat')"
+                :aria-current="tab === 'chat' ? 'page' : false"
+                :class="tab === 'chat' ? 'bg-surface text-ink border-line card-surface font-medium' : 'border-transparent text-body hover:text-ink hover:bg-subtle/70'"
+                class="w-full h-9 px-2.5 rounded-[8px] border text-[13px] flex items-center gap-2.5 t-surface cursor-pointer">
+          <svg class="w-4 h-4 shrink-0" :class="tab === 'chat' ? 'text-accent' : 'text-muted'" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2z"/>
+          </svg>
+          <span class="truncate">{{ t.tab_assistant }}</span>
+        </button>
+      </nav>
+
+      <!-- Recent Searches (Clean scrollable list) -->
+      <div class="flex-1 overflow-y-auto p-3 min-h-0">
+        <div class="flex items-center justify-between mb-2 px-1">
+          <span class="font-mono text-[10px] font-medium uppercase tracking-[0.06em] text-faint">{{ t.session_history }}</span>
+          <button type="button"
+                  hx-delete="/api/history"
+                  hx-target="#history-rail"
+                  hx-swap="innerHTML"
+                  hx-on::after-request="Alpine.$data(document.getElementById('app-shell')).notify('{{ t.toast_history_cleared }}', 'info')"
+                  class="text-[11px] text-muted hover:text-danger t-surface cursor-pointer">
+            {{ t.clear_history }}
+          </button>
+        </div>
+        <div id="history-rail" class="space-y-1">
+          {% include "partials/history.html" %}
+        </div>
       </div>
-    </div>
+
+      <!-- Quiet Production Sidebar Footer: Suppliers Modal Trigger + Account/Preferences Trigger -->
+      <div class="shrink-0 border-t border-line/80 p-2.5 space-y-1 bg-canvas">
+        <button type="button" @click="suppliersOpen = true; closeMobileDrawers()"
+                class="w-full h-9 px-2.5 rounded-[8px] text-[12px] font-medium text-body hover:text-ink hover:bg-subtle/80 flex items-center justify-between gap-2 t-surface cursor-pointer">
+          <span class="flex items-center gap-2 min-w-0">
+            <svg class="w-4 h-4 text-muted shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 6.5h11M3.5 6.5V13h9V6.5M2 6.5l1.5-3.5h9L14 6.5"/>
+            </svg>
+            <span class="truncate">{{ t.suppliers }}</span>
+          </span>
+          <span id="supplier-count"
+                class="shrink-0 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] leading-none
+                  {% if ok_supplier_count == total_supplier_count and total_supplier_count > 0 %}border-accent/30 bg-accent/10 text-accent
+                  {% else %}border-line bg-surface text-muted{% endif %}">
+            {{ ok_supplier_count }}/{{ total_supplier_count }}
+          </span>
+        </button>
+
+        <button type="button" @click="settingsOpen = true; closeMobileDrawers()"
+                class="w-full px-2.5 py-2 rounded-[8px] hover:bg-subtle/80 flex items-center justify-between gap-2 text-left t-surface cursor-pointer">
+          <span class="flex items-center gap-2.5 min-w-0">
+            <span class="h-7 w-7 rounded-full border border-line bg-surface text-[11px] font-semibold text-ink flex items-center justify-center shrink-0">
+              {{ (user.display_name or user.username)[:1]|upper }}
+            </span>
+            <span class="min-w-0">
+              <span class="block text-[12px] font-medium text-ink truncate leading-tight">{{ user.display_name }}</span>
+              <span class="block text-[11px] text-muted truncate leading-tight">{% if user.role == 'owner' %}{{ t.role_owner }}{% else %}{{ t.role_staff }}{% endif %}</span>
+            </span>
+          </span>
+          <svg class="w-4 h-4 text-muted shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="2.2"/>
+            <path d="M8 2.2v1.2M8 12.6v1.2M2.2 8h1.2M12.6 8h1.2M3.9 3.9l.85.85M11.25 11.25l.85.85M12.1 3.9l-.85.85M4.75 11.25l-.85.85"/>
+          </svg>
+        </button>
+      </div>
+
     </div>
   </aside>
 
-  <!-- Pane 2: Center Stream (smoothly adjusts width as rails glide) -->
-  <main class="flex-1 flex flex-col min-w-0 bg-canvas t-surface">
-    <div id="center-stream" class="flex-1 overflow-y-auto">
-      <div id="center-content" :class="tab === 'chat' ? 'max-w-[780px]' : 'max-w-[1260px]'" class="mx-auto px-6 lg:px-8 py-7 transition-[max-width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
+  <!-- Pane 2: Spacious Single-Focus Main Workspace -->
+  <main class="flex-1 flex flex-col min-w-0 bg-canvas">
 
-        <!-- TAB 1: Medicine Search & Comparator -->
+    <!-- Calm Production Top Bar (52px) -->
+    <header class="h-[52px] shrink-0 border-b border-line/80 bg-canvas/95 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between gap-3 z-20">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <button type="button" @click="toggleLeft()"
+                x-show="!leftOpen || !isDesktop" x-cloak
+                :aria-expanded="leftOpen.toString()" aria-label="Open navigation sidebar"
+                class="h-8 w-8 rounded-[7px] border border-line bg-surface text-body hover:text-ink hover:border-line-strong flex items-center justify-center shrink-0 t-surface cursor-pointer">
+          <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>
+          </svg>
+        </button>
+
+        <h1 class="text-[15px] font-semibold tracking-[-0.015em] text-ink truncate"
+            x-text="tab === 'stock' ? '{{ t.stock_title }}' : (tab === 'chat' ? '{{ t.assistant_title }}' : '{{ t.search_title }}')">
+          {{ t.search_title }}
+        </h1>
+      </div>
+
+      <div class="flex items-center gap-2 shrink-0">
+        <button type="button" @click="openCmd()"
+                aria-label="Open command palette"
+                class="h-8 px-2.5 rounded-[7px] border border-line bg-surface text-[12px] text-muted hover:text-ink hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <circle cx="7.25" cy="7.25" r="4.5"/>
+            <path d="M10.75 10.75L14 14"/>
+          </svg>
+          <span class="hidden sm:inline">{{ t.cmd_btn_label }}</span>
+          <kbd class="hidden sm:inline-flex items-center rounded-[4px] border border-line bg-canvas px-1 py-0.5 font-mono text-[10px] leading-none text-muted">⌘K</kbd>
+        </button>
+
+        <!-- Contextual Action: Search Tab -->
+        <button x-show="tab === 'search'" type="button"
+                @click="resetSearch()"
+                hx-post="/api/session/new"
+                hx-target="#results"
+                hx-swap="innerHTML"
+                class="h-8 px-2.5 rounded-[7px] border border-line bg-surface text-[12px] font-medium text-ink hover:bg-subtle hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
+          <svg class="w-3.5 h-3.5 text-accent" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M7 2.5v9M2.5 7h9"/>
+          </svg>
+          <span class="hidden sm:inline">{{ t.new_search }}</span>
+        </button>
+
+        <!-- Contextual Actions: Chat Tab -->
+        <div x-show="tab === 'chat'" x-cloak class="flex items-center gap-1.5">
+          <button type="button"
+                  hx-post="/api/chat/clear" hx-target="#chat-log" hx-swap="innerHTML"
+                  hx-on::after-request="
+                    const d = Alpine.$data(document.getElementById('app-shell'));
+                    d.hasChatTurns = false;
+                    d.notify('{{ t.toast_chat_cleared }}', 'info');
+                  "
+                  class="h-8 px-2.5 rounded-[7px] border border-line bg-surface text-[12px] font-medium text-muted hover:text-ink hover:border-line-strong t-surface cursor-pointer">
+            {{ t.new_chat }}
+          </button>
+          <button type="button" @click="pendingApproval = true"
+                  class="h-8 px-2.5 rounded-[7px] border border-line bg-surface text-[12px] font-medium text-body hover:text-ink hover:border-line-strong hidden sm:inline-flex items-center t-surface cursor-pointer">
+            {{ t.refresh_snapshot }}
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Scrollable Workspace Stream -->
+    <div id="center-stream" class="flex-1 overflow-y-auto">
+      <div id="center-content" :class="tab === 'chat' ? 'max-w-[780px]' : 'max-w-[1220px]'" class="mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-7 transition-[max-width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
+
+        <!-- VIEW 1: Compare Prices -->
         <section x-show="tab === 'search'"
-                 x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-250"
-                 x-transition:enter-start="opacity-0 translate-y-1.5"
+                 x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-200"
+                 x-transition:enter-start="opacity-0 translate-y-1"
                  x-transition:enter-end="opacity-100 translate-y-0"
                  class="space-y-5">
-          <div>
-            <h1 class="text-[20px] font-semibold tracking-[-0.02em] text-ink">{{ t.search_title }}</h1>
-            <p class="text-[13px] text-body mt-1">{{ t.search_subtitle }}</p>
-          </div>
 
           <form id="search-form" hx-post="/api/search" hx-target="#results"
                 hx-on::before-request="Alpine.$data(document.getElementById('app-shell')).startSearchAnim()"
                 hx-on::after-request="Alpine.$data(document.getElementById('app-shell')).stopSearchAnim(event.detail.successful)"
-                class="relative z-30 rounded-[12px] border border-line bg-surface t-surface">
+                class="relative z-30 rounded-[14px] border border-line bg-surface card-surface t-surface">
             <!-- Hairline sweeping progress bar while searching -->
-            <div class="progress-bar-track rounded-t-[12px]">
+            <div class="progress-bar-track rounded-t-[14px]">
               <div x-show="searching" x-cloak class="progress-bar-fill"></div>
             </div>
 
-            <div class="p-4 space-y-3">
-              <div class="space-y-2.5">
+            <div class="p-3.5 sm:p-4 space-y-3">
+              <div class="space-y-2">
                 <template x-for="(item, idx) in items" :key="idx">
-                  <div :class="item.open ? 'relative z-40' : 'relative z-10'" class="flex flex-wrap items-end gap-2.5">
-                    <div class="relative flex-1 min-w-[220px]" @click.outside="item.open = false">
-                      <label class="flex flex-col gap-1.5 text-[12px] font-medium text-body">
-                        <span x-show="idx === 0">{{ t.medicine_name }}</span>
+                  <div :class="item.open ? 'relative z-40' : 'relative z-10'" class="flex items-center gap-2">
+                    <div class="relative flex-1 min-w-0" @click.outside="item.open = false">
+                      <div class="relative flex items-center">
+                        <svg class="pointer-events-none absolute left-3.5 w-4 h-4 text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                          <circle cx="7.25" cy="7.25" r="4.75"/>
+                          <path d="M10.75 10.75L14 14"/>
+                        </svg>
                         <input name="medicine_name" x-model="item.name" required autocomplete="off" :disabled="searching"
+                               role="combobox" aria-autocomplete="list" :aria-expanded="item.open.toString()"
+                               :aria-label="idx === 0 ? '{{ t.medicine_name }}' : '{{ t.medicine_name }} ' + (idx + 1)"
                                @input.debounce.120ms="fetchSuggestions(item)"
                                @focus="if (item.suggestions && item.suggestions.length) item.open = true"
                                @keydown.arrow-down.prevent="if (item.open) item.activeIdx = (item.activeIdx + 1) % item.suggestions.length"
@@ -473,24 +624,37 @@
                                @keydown.tab="if (item.open && item.suggestions.length) { $event.preventDefault(); pickSuggestion(item, item.suggestions[item.activeIdx >= 0 ? item.activeIdx : 0]); }"
                                @keydown.escape="item.open = false"
                                placeholder="{{ t.medicine_placeholder }}"
-                               class="h-9 rounded-[6px] border border-line bg-canvas px-3 text-[14px] font-normal text-ink placeholder:text-faint focus:border-accent disabled:opacity-60 t-surface">
-                      </label>
-                      <!-- Autocomplete / Autocorrect Dropdown -->
+                               class="w-full h-10 rounded-[9px] border border-line bg-canvas pl-10 pr-9 text-[14px] font-normal text-ink placeholder:text-faint focus:border-accent disabled:opacity-60 t-surface">
+                        <button type="button" x-show="item.name && !searching" x-cloak
+                                @click="clearItem(item)"
+                                aria-label="{{ t.clear_search_input }}"
+                                class="absolute right-2 h-6 w-6 rounded-[5px] text-muted hover:text-ink hover:bg-subtle flex items-center justify-center t-surface cursor-pointer">
+                          <svg class="w-3 h-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                            <path d="M3 3l6 6M9 3l-6 6"/>
+                          </svg>
+                        </button>
+                        <kbd x-show="idx === 0 && !item.name && !searching"
+                             title="{{ t.kbd_search_hint }}"
+                             class="pointer-events-none hidden sm:inline-flex items-center justify-center absolute right-3 h-5 min-w-[20px] px-1 rounded-[4px] border border-line bg-surface font-mono text-[10px] text-muted">/</kbd>
+                      </div>
+
+                      <!-- Autocomplete Dropdown -->
                       <div x-show="item.open && item.suggestions && item.suggestions.length" x-cloak
-                           x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-150"
+                           x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-140"
                            x-transition:enter-start="opacity-0 -translate-y-1"
                            x-transition:enter-end="opacity-100 translate-y-0"
-                           x-transition:leave="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-100"
+                           x-transition:leave="transition ease-in duration-90"
                            x-transition:leave-start="opacity-100 translate-y-0"
                            x-transition:leave-end="opacity-0 -translate-y-1"
-                           class="absolute left-0 right-0 mt-1 z-40 max-h-64 overflow-y-auto rounded-[8px] border border-line bg-surface p-1 shadow-[0_6px_16px_rgba(0,0,0,0.08)]"
+                           role="listbox"
+                           class="absolute left-0 right-0 mt-1.5 z-40 max-h-64 overflow-y-auto rounded-[10px] border border-line bg-surface card-surface p-1 shadow-[0_12px_32px_rgba(0,0,0,0.16)]"
                            data-lenis-prevent>
                         <template x-for="(sug, sIdx) in item.suggestions" :key="sug.name + '-' + sIdx">
-                          <button type="button"
+                          <button type="button" role="option" :aria-selected="(item.activeIdx === sIdx).toString()"
                                   @mousedown.prevent="pickSuggestion(item, sug)"
                                   @mouseenter="item.activeIdx = sIdx"
-                                  :class="item.activeIdx === sIdx ? 'bg-subtle text-ink' : 'text-body hover:bg-subtle/60'"
-                                  class="w-full text-left px-2.5 py-1.5 rounded-[6px] flex items-center justify-between gap-3 t-surface cursor-pointer">
+                                  :class="item.activeIdx === sIdx ? 'bg-accent/10 text-ink' : 'text-body hover:bg-subtle/60'"
+                                  class="w-full text-left px-2.5 py-1.5 rounded-[7px] flex items-center justify-between gap-3 t-surface cursor-pointer">
                             <span class="min-w-0 flex-1">
                               <span class="block text-[13px] font-medium text-ink truncate" x-text="sug.name"></span>
                               <span x-show="sug.subtitle" class="block text-[11px] text-muted truncate" x-text="sug.subtitle"></span>
@@ -501,10 +665,11 @@
                         </template>
                       </div>
                     </div>
+
                     <button type="button" x-show="items.length > 1" @click="removeItem(idx)" :disabled="searching"
                             aria-label="Remove medicine"
-                            class="h-9 w-9 shrink-0 rounded-[6px] border border-line bg-canvas text-muted hover:text-danger hover:border-line-strong disabled:opacity-50 flex items-center justify-center t-surface cursor-pointer">
-                      <svg class="w-3.5 h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5">
+                            class="h-10 w-10 shrink-0 rounded-[9px] border border-line bg-canvas text-muted hover:text-danger hover:border-danger/40 hover:bg-danger/10 disabled:opacity-50 flex items-center justify-center t-surface cursor-pointer">
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                         <path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/>
                       </svg>
                     </button>
@@ -512,31 +677,56 @@
                 </template>
               </div>
 
-              <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-line">
-                <div class="flex flex-wrap items-center gap-3">
+              <div class="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+                <div class="flex items-center gap-2">
                   <button type="button" @click="addItem()" :disabled="searching"
-                          class="h-8 px-2.5 rounded-[6px] border border-line bg-canvas text-[12px] font-medium text-body hover:text-ink hover:border-line-strong disabled:opacity-50 inline-flex items-center gap-1.5 t-surface cursor-pointer">
-                    <svg class="w-3.5 h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5">
+                          class="h-8 px-2.5 rounded-[7px] border border-line bg-canvas text-[12px] font-medium text-body hover:text-ink hover:border-line-strong disabled:opacity-50 inline-flex items-center gap-1.5 t-surface cursor-pointer">
+                    <svg class="w-3.5 h-3.5 text-accent" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                       <path d="M7 2.5v9M2.5 7h9"/>
                     </svg>
                     {{ t.add_medicine }}
                   </button>
-                  <label class="inline-flex items-center gap-2 text-[12px] text-body hover:text-ink cursor-pointer select-none">
-                    <input type="checkbox" name="extended_search" value="true" :disabled="searching"
-                           class="rounded border-line accent-accent cursor-pointer">
-                    <span>{{ t.extended_search }}</span>
-                  </label>
-                  {% if db_enabled %}
-                  <label class="inline-flex items-center gap-1.5 text-[12px] text-muted hover:text-ink cursor-pointer select-none t-surface">
-                    <input type="checkbox" name="live" value="true"
-                           class="h-3.5 w-3.5 rounded-[4px] border border-line bg-canvas accent-ink cursor-pointer">
-                    <span>{{ t.live_check }}</span>
-                  </label>
-                  {% endif %}
+
+                  <!-- Clean Search Options Popover (keeps Extended Search & Live Check out of daily clutter) -->
+                  <div class="relative" @click.outside="searchOptsOpen = false">
+                    <button type="button" @click="searchOptsOpen = !searchOptsOpen"
+                            :aria-expanded="searchOptsOpen.toString()"
+                            :class="(extendedOpt || liveOpt) ? 'border-accent/50 bg-accent/5 text-ink' : 'border-line bg-canvas text-body hover:text-ink hover:border-line-strong'"
+                            class="h-8 px-2.5 rounded-[7px] border text-[12px] font-medium inline-flex items-center gap-1.5 t-surface cursor-pointer">
+                      <span>{{ t.search_options }}</span>
+                      <span x-show="extendedOpt || liveOpt" x-cloak class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true"></span>
+                      <svg class="w-3 h-3 text-muted transition-transform duration-150" :class="searchOptsOpen ? 'rotate-180' : ''" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <path d="M3 4.5L6 7.5l3-3"/>
+                      </svg>
+                    </button>
+
+                    <div x-show="searchOptsOpen" x-cloak
+                         x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-150"
+                         x-transition:enter-start="opacity-0 scale-95 -translate-y-1"
+                         x-transition:enter-end="opacity-100 scale-100 translate-y-0"
+                         x-transition:leave="transition ease-in duration-100"
+                         x-transition:leave-start="opacity-100 scale-100 translate-y-0"
+                         x-transition:leave-end="opacity-0 scale-95 -translate-y-1"
+                         class="origin-top-left absolute left-0 mt-1.5 z-40 w-72 rounded-[10px] border border-line bg-surface card-surface p-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.16)] space-y-1.5">
+                      <label class="flex items-start gap-2.5 p-2 rounded-[7px] hover:bg-subtle/70 text-[12px] text-ink cursor-pointer select-none t-surface">
+                        <input type="checkbox" name="extended_search" value="true" x-model="extendedOpt" :disabled="searching"
+                               class="mt-0.5 h-3.5 w-3.5 rounded-[4px] border-line accent-accent cursor-pointer shrink-0">
+                        <span class="leading-snug">{{ t.extended_search }}</span>
+                      </label>
+                      {% if db_enabled %}
+                      <label class="flex items-start gap-2.5 p-2 rounded-[7px] hover:bg-subtle/70 text-[12px] text-ink cursor-pointer select-none t-surface">
+                        <input type="checkbox" name="live" value="true" x-model="liveOpt" :disabled="searching"
+                               class="mt-0.5 h-3.5 w-3.5 rounded-[4px] border-line accent-accent cursor-pointer shrink-0">
+                        <span class="leading-snug">{{ t.live_check }}</span>
+                      </label>
+                      {% endif %}
+                    </div>
+                  </div>
                 </div>
+
                 <button type="submit" :disabled="searching"
-                        class="h-9 px-4 rounded-[6px] bg-ink text-on-primary text-[13px] font-medium hover:opacity-90 disabled:opacity-60 inline-flex items-center gap-2 t-surface cursor-pointer">
-                  <svg x-show="searching" x-cloak class="w-3.5 h-3.5 animate-spin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75">
+                        class="h-9 px-5 rounded-[8px] bg-ink text-on-primary text-[13px] font-medium hover:opacity-90 disabled:opacity-60 inline-flex items-center gap-2 t-surface cursor-pointer">
+                  <svg x-show="searching" x-cloak class="w-3.5 h-3.5 animate-spin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
                     <circle cx="8" cy="8" r="6" class="opacity-25"/>
                     <path d="M14 8a6 6 0 0 0-6-6"/>
                   </svg>
@@ -546,12 +736,12 @@
             </div>
           </form>
 
-          <!-- Pharmacy Pulse Loader while Playwright searches suppliers -->
-          <div x-show="searching" x-cloak class="animate-enter">
-            <div class="rounded-[12px] border border-line bg-surface p-5 space-y-4 t-surface">
+          <!-- Pharmacy Pulse Loader (shown only for searches >220ms so instant cache hits never flash) -->
+          <div x-show="showSearchLoader" x-cloak class="animate-enter" role="status" aria-live="polite">
+            <div class="rounded-[12px] border border-line bg-surface card-surface p-5 space-y-4">
               <div class="flex items-start justify-between gap-3">
                 <div class="flex items-center gap-2.5">
-                  <span class="h-2 w-2 rounded-full bg-accent animate-pulse shrink-0"></span>
+                  <span class="h-2 w-2 rounded-full bg-accent animate-pulse shrink-0" aria-hidden="true"></span>
                   <div>
                     <div class="text-[13px] font-medium text-ink">{{ t.searching }}</div>
                     <div class="text-[12px] text-muted" x-text="searchStages[searchStageIdx]"></div>
@@ -560,10 +750,9 @@
                 <span class="font-mono text-[12px] text-muted tabular shrink-0" x-text="`${searchElapsed}s`"></span>
               </div>
 
-              <!-- Signature animated pharmacy capsule + traveling ECG pulse dot -->
               <div class="border-t border-line pt-5 pb-2 flex flex-col items-center gap-4">
                 <div class="flex items-center gap-5">
-                  <svg class="pill-rock w-6 h-6 text-ink shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <svg class="pill-rock w-6 h-6 text-accent shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M9.7 2.8a3.2 3.2 0 0 1 4.5 4.5l-5.9 5.9a3.2 3.2 0 0 1-4.5-4.5l5.9-5.9Z"/>
                     <path d="M6.4 6.1l4.5 4.5"/>
                   </svg>
@@ -571,27 +760,26 @@
                   <svg class="w-56 h-11 overflow-visible" viewBox="0 0 220 40" fill="none" aria-hidden="true">
                     <path id="ecg-track"
                           d="M0 22 H52 L62 22 L70 11 L78 31 L88 5 L98 35 L106 22 H146 L154 15 L162 22 H220"
-                          stroke="var(--line-strong)" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+                          stroke="rgb(var(--line-strong))" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
                     <path class="ecg-pulse"
                           d="M0 22 H52 L62 22 L70 11 L78 31 L88 5 L98 35 L106 22 H146 L154 15 L162 22 H220"
-                          stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                    <circle r="3" fill="var(--accent)">
+                          stroke="rgb(var(--accent))" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                    <circle r="3" fill="rgb(var(--accent))">
                       <animateMotion dur="2.8s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.75;1" calcMode="spline" keySplines="0.22 0.61 0.36 1; 0 0 1 1" path="M0 22 H52 L62 22 L70 11 L78 31 L88 5 L98 35 L106 22 H146 L154 15 L162 22 H220"/>
                       <animate attributeName="opacity" dur="2.8s" repeatCount="indefinite" values="0;1;1;0;0" keyTimes="0;0.08;0.7;0.78;1"/>
                     </circle>
-                    <circle r="6.5" fill="var(--accent)" opacity="0.2">
+                    <circle r="6.5" fill="rgb(var(--accent))" opacity="0.22">
                       <animateMotion dur="2.8s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.75;1" calcMode="spline" keySplines="0.22 0.61 0.36 1; 0 0 1 1" path="M0 22 H52 L62 22 L70 11 L78 31 L88 5 L98 35 L106 22 H146 L154 15 L162 22 H220"/>
                       <animate attributeName="opacity" dur="2.8s" repeatCount="indefinite" values="0;0.24;0.24;0;0" keyTimes="0;0.08;0.7;0.78;1"/>
                     </circle>
                   </svg>
                 </div>
 
-                <!-- Active suppliers being queried with staggered border scan -->
                 <div class="flex flex-wrap items-center justify-center gap-2">
                   {% for s in suppliers if s.logged_in %}
                   <span class="supplier-scan inline-flex items-center gap-1.5 rounded-[6px] border border-line bg-canvas px-2.5 py-1 font-mono text-[11px] text-ink"
                         style="animation-delay: {{ loop.index0 * 450 }}ms">
-                    <span class="thinking-dot h-1.5 w-1.5 rounded-full bg-accent" style="animation-delay: {{ loop.index0 * 250 }}ms"></span>
+                    <span class="thinking-dot h-1.5 w-1.5 rounded-full bg-accent" style="animation-delay: {{ loop.index0 * 250 }}ms" aria-hidden="true"></span>
                     {{ s.name }}
                   </span>
                   {% endfor %}
@@ -600,89 +788,165 @@
             </div>
           </div>
 
-          <div id="results" x-show="!searching">
+          <div id="results" x-show="!showSearchLoader" :aria-busy="searching.toString()" :class="searching && !showSearchLoader ? 'opacity-60 pointer-events-none transition-opacity duration-150' : ''">
             {% if groups %}
               {% include "partials/results_body.html" %}
             {% else %}
-              <div class="rounded-[12px] border border-line bg-surface px-5 py-6 text-center t-surface">
-                <p class="text-[14px] text-body">{{ t.empty_prompt }}</p>
-                <p class="font-mono text-[12px] text-muted mt-1">{{ t.empty_guard }}</p>
+              <div class="rounded-[14px] border border-line bg-surface card-surface px-6 py-10 text-center space-y-4">
+                <div class="mx-auto h-11 w-11 rounded-[12px] border border-accent/25 bg-accent/10 flex items-center justify-center text-accent">
+                  <svg class="w-5 h-5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="7.25" cy="7.25" r="4.75"/>
+                    <path d="M10.75 10.75L14 14"/>
+                  </svg>
+                </div>
+                <div class="space-y-1 max-w-md mx-auto">
+                  <p class="text-[15px] font-medium text-ink">{{ t.empty_prompt }}</p>
+                  <p class="text-[12px] text-muted">{{ t.read_only_footer }}</p>
+                </div>
+                <div class="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                  <span class="text-[11px] text-muted mr-1">{{ t.quick_try }}</span>
+                  {% for sample in ['Paracetamol 500mg', 'Amoxicillin 500mg', 'Cetirizine 10mg'] %}
+                  <button type="button"
+                          @click="searchCorrected('{{ sample }}')"
+                          class="h-7 px-3 rounded-full border border-line bg-canvas text-[12px] font-medium text-body hover:text-accent hover:border-accent/50 hover:bg-accent/5 t-surface cursor-pointer">
+                    {{ sample }}
+                  </button>
+                  {% endfor %}
+                  {% if low_stock_names %}
+                  <button type="button"
+                          @click="searchFromStock({{ low_stock_names[:5]|tojson }})"
+                          class="h-7 px-3 rounded-full border border-warn/40 bg-warn/10 text-[12px] font-medium text-warn hover:bg-warn/15 t-surface cursor-pointer">
+                    {{ t.compare_low_stock }} ({{ low_stock_names[:5]|length }})
+                  </button>
+                  {% endif %}
+                </div>
               </div>
             {% endif %}
           </div>
         </section>
 
-        <!-- TAB 2: Pharmacy Stock & Reorder Management -->
+        <!-- VIEW 2: Pharmacy Stock & Reorder -->
         <section x-show="tab === 'stock'" x-cloak
-                 x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-250"
-                 x-transition:enter-start="opacity-0 translate-y-1.5"
+                 x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-200"
+                 x-transition:enter-start="opacity-0 translate-y-1"
                  x-transition:enter-end="opacity-100 translate-y-0">
           <div id="stock-panel">
             {% include "partials/stock.html" %}
           </div>
         </section>
 
-        <!-- TAB 3: Assistant (Harness Stream) -->
+        <!-- VIEW 3: Pharmacy AI Assistant -->
         <section x-show="tab === 'chat'" x-cloak
-                 x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-250"
-                 x-transition:enter-start="opacity-0 translate-y-1.5"
+                 x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-200"
+                 x-transition:enter-start="opacity-0 translate-y-1"
                  x-transition:enter-end="opacity-100 translate-y-0"
                  class="space-y-4">
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <h1 class="text-[20px] font-semibold tracking-[-0.02em] text-ink">{{ t.assistant_title }}</h1>
-              <p class="text-[13px] text-body mt-1">{{ t.assistant_subtitle }}</p>
-            </div>
-            <div class="flex items-center gap-2 shrink-0">
-              <button type="button"
-                      hx-post="/api/chat/clear" hx-target="#chat-log" hx-swap="innerHTML"
-                      class="h-7 px-2.5 rounded-[6px] border border-line bg-surface text-[12px] font-medium text-muted hover:text-ink hover:border-line-strong t-surface cursor-pointer">
-                {{ t.clear_chat }}
-              </button>
-              <button type="button" @click="pendingApproval = true"
-                      class="h-7 px-2.5 rounded-[6px] border border-line bg-surface text-[12px] font-medium text-body hover:text-ink hover:border-line-strong t-surface cursor-pointer">
-                {{ t.refresh_snapshot }}
-              </button>
-            </div>
-          </div>
 
-          <!-- Active Snapshot Banner: shows clearly which search data the AI is reading -->
-          <div id="assistant-context" class="flex items-center justify-between gap-3 rounded-[8px] border border-line bg-surface px-3.5 py-2 text-[12px] t-surface">
+          <!-- Subtle Contextual Pill when a search comparison is loaded -->
+          <div id="assistant-context" class="{% if not snapshot.query %}hidden{% else %}flex{% endif %} items-center justify-between gap-3 rounded-[9px] border border-line bg-surface card-surface px-3.5 py-2 text-[12px]">
             {% if snapshot.query %}
               <div class="flex items-center gap-2 min-w-0">
-                <span class="h-1.5 w-1.5 rounded-full bg-success shrink-0"></span>
+                <span class="h-1.5 w-1.5 rounded-full bg-accent shrink-0" aria-hidden="true"></span>
                 <span class="text-muted shrink-0">{{ t.reading_snapshot }}</span>
                 <span class="font-medium text-ink truncate">{{ snapshot.query }}</span>
               </div>
-              <span class="font-mono text-[11px] text-muted shrink-0">{{ snapshot.rows|length }} {{ t.items_suffix }} · {{ snapshot.timestamp }}</span>
-            {% else %}
-              <div class="flex items-center gap-2 text-muted">
-                <span class="h-1.5 w-1.5 rounded-full bg-warn shrink-0"></span>
-                <span>{{ t.no_active_data }}</span>
-              </div>
+              <span class="font-mono text-[11px] text-muted shrink-0">{{ snapshot.rows|length }} {{ t.items_suffix }}</span>
             {% endif %}
           </div>
 
-          <div id="chat-log" class="space-y-4">
-            <div class="rounded-[12px] border border-line bg-surface p-4 text-[14px] text-body t-surface">
-              {{ t.assistant_ready }}
+          <!-- Empty-Chat Hero with 2x2 Interactive Starter Cards -->
+          <div x-show="!hasChatTurns && !sendingChat" class="py-6 sm:py-10 space-y-6 animate-enter">
+            <div class="text-center space-y-2.5 max-w-md mx-auto">
+              <div class="mx-auto h-12 w-12 rounded-[14px] border border-accent/30 bg-accent/10 flex items-center justify-center text-accent">
+                <svg class="w-5 h-5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9.7 2.8a3.2 3.2 0 0 1 4.5 4.5l-5.9 5.9a3.2 3.2 0 0 1-4.5-4.5l5.9-5.9Z"/>
+                  <path d="M6.4 6.1l4.5 4.5"/>
+                </svg>
+              </div>
+              <h2 class="text-[19px] font-semibold tracking-[-0.02em] text-ink">{{ t.chat_hero_title }}</h2>
+              <p class="text-[13px] leading-relaxed text-muted">{{ t.chat_hero_subtitle }}</p>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button type="button" @click="sendQuickPrompt($el.dataset.prompt)" data-prompt="{{ t.qp_reorder }}"
+                      class="group text-left rounded-[12px] border border-line bg-surface card-surface p-4 hover:border-accent/50 hover:bg-accent/5 t-surface cursor-pointer">
+                <div class="flex items-start gap-3">
+                  <span class="mt-0.5 h-8 w-8 rounded-[8px] border border-line bg-canvas group-hover:border-accent/30 group-hover:text-accent text-muted flex items-center justify-center shrink-0 t-surface">
+                    <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M2.5 4.5h11M2.5 8h7M2.5 11.5h5M11.5 9.5v4M9.5 11.5h4"/>
+                    </svg>
+                  </span>
+                  <div class="min-w-0">
+                    <div class="text-[13px] font-medium text-ink group-hover:text-accent t-surface">{{ t.qp_reorder }}</div>
+                    <div class="text-[12px] text-muted mt-0.5 leading-snug">{{ t.qp_reorder_desc }}</div>
+                  </div>
+                </div>
+              </button>
+
+              <button type="button" @click="sendQuickPrompt($el.dataset.prompt)" data-prompt="{{ t.qp_compare }}"
+                      class="group text-left rounded-[12px] border border-line bg-surface card-surface p-4 hover:border-accent/50 hover:bg-accent/5 t-surface cursor-pointer">
+                <div class="flex items-start gap-3">
+                  <span class="mt-0.5 h-8 w-8 rounded-[8px] border border-line bg-canvas group-hover:border-accent/30 group-hover:text-accent text-muted flex items-center justify-center shrink-0 t-surface">
+                    <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M3 12V7M8 12V4M13 12V8.5"/>
+                    </svg>
+                  </span>
+                  <div class="min-w-0">
+                    <div class="text-[13px] font-medium text-ink group-hover:text-accent t-surface">{{ t.qp_compare }}</div>
+                    <div class="text-[12px] text-muted mt-0.5 leading-snug">{{ t.qp_compare_desc }}</div>
+                  </div>
+                </div>
+              </button>
+
+              <button type="button" @click="sendQuickPrompt($el.dataset.prompt)" data-prompt="{{ t.qp_expiry }}"
+                      class="group text-left rounded-[12px] border border-line bg-surface card-surface p-4 hover:border-accent/50 hover:bg-accent/5 t-surface cursor-pointer">
+                <div class="flex items-start gap-3">
+                  <span class="mt-0.5 h-8 w-8 rounded-[8px] border border-line bg-canvas group-hover:border-accent/30 group-hover:text-accent text-muted flex items-center justify-center shrink-0 t-surface">
+                    <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="8" cy="8" r="5.5"/>
+                      <path d="M8 5v3.2l2 1.3"/>
+                    </svg>
+                  </span>
+                  <div class="min-w-0">
+                    <div class="text-[13px] font-medium text-ink group-hover:text-accent t-surface">{{ t.qp_expiry }}</div>
+                    <div class="text-[12px] text-muted mt-0.5 leading-snug">{{ t.qp_expiry_desc }}</div>
+                  </div>
+                </div>
+              </button>
+
+              <button type="button" @click="sendQuickPrompt($el.dataset.prompt)" data-prompt="{{ t.qp_line }}"
+                      class="group text-left rounded-[12px] border border-line bg-surface card-surface p-4 hover:border-accent/50 hover:bg-accent/5 t-surface cursor-pointer">
+                <div class="flex items-start gap-3">
+                  <span class="mt-0.5 h-8 w-8 rounded-[8px] border border-line bg-canvas group-hover:border-accent/30 group-hover:text-accent text-muted flex items-center justify-center shrink-0 t-surface">
+                    <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2z"/>
+                    </svg>
+                  </span>
+                  <div class="min-w-0">
+                    <div class="text-[13px] font-medium text-ink group-hover:text-accent t-surface">{{ t.qp_line }}</div>
+                    <div class="text-[12px] text-muted mt-0.5 leading-snug">{{ t.qp_line_desc }}</div>
+                  </div>
+                </div>
+              </button>
             </div>
           </div>
 
-          <!-- Optimistic sent message + thinking indicator while waiting for Ollama -->
-          <div x-show="sendingChat" x-cloak class="space-y-2 animate-enter">
+          <div id="chat-log" class="space-y-4"></div>
+
+          <!-- Optimistic sent message + calm thinking indicator -->
+          <div x-show="sendingChat" x-cloak class="space-y-2 animate-enter" role="status" aria-live="polite">
             <div class="flex justify-end">
-              <div class="max-w-[85%] rounded-[12px] bg-ink text-on-primary px-3.5 py-2 text-[14px]" x-text="pendingMessage"></div>
+              <div class="max-w-[85%] rounded-[14px] bg-ink text-on-primary px-4 py-2.5 text-[14px] whitespace-pre-wrap" x-text="pendingMessage"></div>
             </div>
-            <div class="rounded-[12px] border border-line bg-surface px-4 py-3 flex items-center justify-between gap-3 t-surface">
+            <div class="rounded-[12px] border border-line bg-surface card-surface px-4 py-3 flex items-center justify-between gap-3">
               <span class="flex items-center gap-2.5 text-[13px] text-body">
-                <span class="h-2 w-2 rounded-full bg-accent animate-pulse shrink-0"></span>
+                <span class="h-2 w-2 rounded-full bg-accent animate-pulse shrink-0" aria-hidden="true"></span>
                 <span>{{ t.waiting_ollama }}</span>
               </span>
               <span class="inline-flex items-center gap-1" aria-hidden="true">
-                <span class="thinking-dot h-1.5 w-1.5 rounded-full bg-muted"></span>
-                <span class="thinking-dot h-1.5 w-1.5 rounded-full bg-muted [animation-delay:150ms]"></span>
-                <span class="thinking-dot h-1.5 w-1.5 rounded-full bg-muted [animation-delay:300ms]"></span>
+                <span class="thinking-dot h-1.5 w-1.5 rounded-full bg-accent"></span>
+                <span class="thinking-dot h-1.5 w-1.5 rounded-full bg-accent [animation-delay:150ms]"></span>
+                <span class="thinking-dot h-1.5 w-1.5 rounded-full bg-accent [animation-delay:300ms]"></span>
               </span>
             </div>
           </div>
@@ -691,19 +955,19 @@
       </div>
     </div>
 
-    <!-- Bottom Dock for Tab 2: Approval Bar + Prompt Input -->
-    <div x-show="tab === 'chat'" x-cloak class="shrink-0 bg-canvas t-surface">
+    <!-- Bottom Dock for Pharmacy AI: Distraction-Free Unified Prompt Composer -->
+    <div x-show="tab === 'chat'" x-cloak class="shrink-0 bg-canvas">
       <div x-show="pendingApproval" x-cloak
-           x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-200"
+           x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-180"
            x-transition:enter-start="opacity-0 translate-y-2"
            x-transition:enter-end="opacity-100 translate-y-0"
-           x-transition:leave="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-150"
+           x-transition:leave="transition ease-in duration-120"
            x-transition:leave-start="opacity-100 translate-y-0"
            x-transition:leave-end="opacity-0 translate-y-2"
-           class="border-t border-line bg-surface px-6 py-2.5 t-surface">
+           class="border-t border-line bg-surface px-4 sm:px-6 py-2.5">
         <div class="max-w-[760px] mx-auto flex flex-wrap items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 text-[13px]">
-            <span class="h-2 w-2 rounded-full bg-warn shrink-0"></span>
+            <span class="h-2 w-2 rounded-full bg-warn shrink-0" aria-hidden="true"></span>
             <span class="font-medium text-ink">{{ t.approval_label }}</span>
             <span class="text-body">{{ t.approval_desc }}</span>
           </div>
@@ -720,159 +984,373 @@
         </div>
       </div>
 
-      <div class="border-t border-line bg-surface px-6 py-3 t-surface">
-        <!-- One-click Pharmacy Business Partner Quick Prompts -->
-        <div class="max-w-[760px] mx-auto mb-2.5 flex flex-wrap items-center gap-1.5">
+      <div class="border-t border-line/70 bg-canvas/95 backdrop-blur-md px-4 sm:px-6 py-3">
+        <!-- Follow-up Quick Prompts (shown once conversation has started) -->
+        <div x-show="hasChatTurns" x-cloak class="max-w-[760px] mx-auto mb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap">
           {% for qp in [t.qp_reorder, t.qp_compare, t.qp_expiry, t.qp_line] %}
           <button type="button" :disabled="sendingChat"
-                  @click="const f = document.getElementById('chat-form'); const inp = f.querySelector('input[name=message]'); inp.value = $el.dataset.prompt; f.requestSubmit();"
+                  @click="sendQuickPrompt($el.dataset.prompt)"
                   data-prompt="{{ qp }}"
-                  class="h-6 px-2.5 rounded-full border border-line bg-canvas text-[11px] font-medium text-body hover:text-ink hover:border-line-strong disabled:opacity-50 t-surface cursor-pointer">
+                  class="h-6 px-2.5 rounded-full border border-line bg-surface text-[11px] font-medium text-body hover:text-accent hover:border-accent/50 disabled:opacity-50 whitespace-nowrap shrink-0 t-surface cursor-pointer">
             {{ qp }}
           </button>
           {% endfor %}
         </div>
 
+        <!-- Clean Unified Prompt Composer (Model selector moved to Preferences) -->
         <form id="chat-form" hx-post="/api/chat" hx-target="#chat-log" hx-swap="beforeend"
               hx-on::before-request="
-                const inp = this.querySelector('input[name=message]');
+                const inp = this.querySelector('textarea[name=message]');
                 const d = Alpine.$data(document.getElementById('app-shell'));
                 d.pendingMessage = inp.value.trim();
+                d.hasChatTurns = true;
                 d.sendingChat = true;
                 inp.value = '';
-                const s = document.getElementById('center-stream');
-                if (s) setTimeout(() => s.scrollTo({ top: s.scrollHeight, behavior: 'smooth' }), 20);
+                inp.style.height = '';
+                setTimeout(() => window.MedStockScroll && window.MedStockScroll.toBottom(), 20);
               "
               hx-on::after-request="
                 const d = Alpine.$data(document.getElementById('app-shell'));
                 d.sendingChat = false;
                 d.pendingMessage = '';
               "
-              class="max-w-[760px] mx-auto space-y-2">
-          <div class="flex items-center gap-2">
-            <div id="model-picker" class="flex items-center">
-              {% include "partials/model_select.html" %}
+              class="max-w-[760px] mx-auto rounded-[14px] border border-line bg-surface card-surface focus-within:border-accent/70 focus-within:ring-2 focus-within:ring-accent/15 t-surface">
+          <input type="hidden" name="model" :value="selectedModel">
+          <div class="px-4 pt-3 pb-1">
+            <textarea name="message" rows="1" required autocomplete="off"
+                      :disabled="sendingChat || transcribingVoice"
+                      :placeholder="transcribingVoice ? '{{ t.voice_transcribing }}' : (sendingChat ? '{{ t.waiting_ollama }}' : '{{ t.ask_placeholder }}')"
+                      @input="$el.style.height = 'auto'; $el.style.height = Math.min($el.scrollHeight, 132) + 'px';"
+                      @keydown.enter="if (!$event.shiftKey && !$event.isComposing) { $event.preventDefault(); if ($el.value.trim()) $el.form.requestSubmit(); }"
+                      class="composer-textarea w-full min-h-[28px] max-h-[132px] resize-none bg-transparent text-[14px] leading-[21px] text-ink placeholder:text-faint disabled:opacity-60"></textarea>
+          </div>
+
+          <div class="px-3 pb-2.5 pt-1 flex items-center justify-between gap-2">
+            <span class="hidden sm:inline text-[11px] text-faint select-none">{{ t.chat_enter_hint }}</span>
+            <span class="sm:hidden"></span>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button"
+                      @click="toggleVoice()"
+                      :disabled="sendingChat || transcribingVoice"
+                      :title="recordingVoice ? '{{ t.voice_stop }}' : '{{ t.voice_start }}'"
+                      :aria-label="recordingVoice ? '{{ t.voice_stop }}' : '{{ t.voice_start }}'"
+                      :aria-pressed="recordingVoice.toString()"
+                      :class="recordingVoice ? 'border-danger/60 bg-danger/10 text-danger px-2.5 voice-recording-ring' : 'border-line bg-canvas text-muted hover:text-ink hover:border-line-strong w-8'"
+                      class="h-8 shrink-0 rounded-[8px] border inline-flex items-center justify-center gap-1.5 disabled:opacity-50 t-surface cursor-pointer">
+                <svg x-show="transcribingVoice" x-cloak class="w-3.5 h-3.5 animate-spin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6" class="opacity-25"/>
+                  <path d="M14 8a6 6 0 0 0-6-6"/>
+                </svg>
+                <span x-show="recordingVoice && !transcribingVoice" x-cloak class="h-2 w-2 rounded-full bg-danger animate-pulse" aria-hidden="true"></span>
+                <span x-show="recordingVoice && !transcribingVoice" x-cloak class="font-mono text-[11px] tabular" x-text="`0:${String(voiceSec).padStart(2, '0')}`"></span>
+                <svg x-show="!recordingVoice && !transcribingVoice" class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="7" y="2.5" width="6" height="9.5" rx="3"/>
+                  <path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5M7.5 17.5h5"/>
+                </svg>
+              </button>
+              <button type="submit"
+                      :disabled="sendingChat"
+                      class="h-8 px-4 rounded-[8px] bg-ink text-on-primary text-[12px] font-medium hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0 t-surface cursor-pointer">
+                <svg x-show="sendingChat" x-cloak class="w-3.5 h-3.5 animate-spin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6" class="opacity-25"/>
+                  <path d="M14 8a6 6 0 0 0-6-6"/>
+                </svg>
+                <span x-text="sendingChat ? '{{ t.sending_btn }}' : '{{ t.ask_btn }}'">{{ t.ask_btn }}</span>
+              </button>
             </div>
-            <button type="button"
-                    hx-get="/api/models"
-                    hx-target="#model-picker"
-                    hx-swap="innerHTML"
-                    hx-on::after-request="Alpine.$data(document.getElementById('app-shell')).notify('{{ t.toast_models_refreshed }}')"
-                    title="Refresh installed Ollama models"
-                    aria-label="Refresh Ollama models"
-                    class="h-9 w-9 shrink-0 rounded-[6px] border border-line bg-canvas text-muted hover:text-ink hover:border-line-strong flex items-center justify-center t-surface cursor-pointer">
-              <svg class="spin-on-req w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-                <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/>
-                <path d="M13.5 2.5v3h-3"/>
-              </svg>
-            </button>
-            <input name="message" required autocomplete="off"
-                   :disabled="sendingChat || transcribingVoice"
-                   :placeholder="transcribingVoice ? '{{ t.voice_transcribing }}' : (sendingChat ? '{{ t.waiting_ollama }}' : '{{ t.ask_placeholder }}')"
-                   class="flex-1 h-9 rounded-[6px] border border-line bg-canvas px-3 text-[14px] text-ink placeholder:text-faint focus:border-accent disabled:opacity-60 t-surface">
-            <button type="button"
-                    @click="toggleVoice()"
-                    :disabled="sendingChat || transcribingVoice"
-                    :title="recordingVoice ? '{{ t.voice_stop }}' : '{{ t.voice_start }}'"
-                    :aria-label="recordingVoice ? '{{ t.voice_stop }}' : '{{ t.voice_start }}'"
-                    :class="recordingVoice ? 'border-danger/60 bg-danger/10 text-danger px-2.5' : 'border-line bg-canvas text-muted hover:text-ink hover:border-line-strong w-9'"
-                    class="h-9 shrink-0 rounded-[6px] border inline-flex items-center justify-center gap-1.5 disabled:opacity-50 t-surface cursor-pointer">
-              <svg x-show="transcribingVoice" x-cloak class="w-3.5 h-3.5 animate-spin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75">
-                <circle cx="8" cy="8" r="6" class="opacity-25"/>
-                <path d="M14 8a6 6 0 0 0-6-6"/>
-              </svg>
-              <span x-show="recordingVoice && !transcribingVoice" x-cloak class="h-2 w-2 rounded-full bg-danger animate-pulse"></span>
-              <span x-show="recordingVoice && !transcribingVoice" x-cloak class="font-mono text-[11px] tabular" x-text="`0:${String(voiceSec).padStart(2, '0')}`"></span>
-              <svg x-show="!recordingVoice && !transcribingVoice" class="w-4 h-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="7" y="2.5" width="6" height="9.5" rx="3"/>
-                <path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5M7.5 17.5h5"/>
-              </svg>
-            </button>
-            <button type="submit"
-                    :disabled="sendingChat"
-                    class="h-9 px-4 rounded-[6px] bg-ink text-on-primary text-[13px] font-medium hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-2 t-surface cursor-pointer">
-              <svg x-show="sendingChat" x-cloak class="w-3.5 h-3.5 animate-spin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75">
-                <circle cx="8" cy="8" r="6" class="opacity-25"/>
-                <path d="M14 8a6 6 0 0 0-6-6"/>
-              </svg>
-              <span x-text="sendingChat ? '{{ t.sending_btn }}' : '{{ t.ask_btn }}'">{{ t.ask_btn }}</span>
-            </button>
           </div>
         </form>
       </div>
     </div>
   </main>
 
-  <!-- Pane 3: Right Summary Panel (280px, smooth gliding toggle) -->
-  <aside :class="rightOpen ? 'w-[280px] opacity-100 border-l border-line' : 'w-0 opacity-0 border-l-0 pointer-events-none'"
-         class="shrink-0 bg-canvas overflow-hidden t-rail hidden lg:block"
-         data-lenis-prevent>
-    <div class="w-[280px] h-full overflow-y-auto">
-    <div id="inspector-snapshot" class="p-4 border-b border-line space-y-2.5">
-      <div class="flex items-center justify-between">
-        <span class="text-[12px] font-medium text-muted">{{ t.live_snapshot }}</span>
-        <span class="font-mono text-[11px] text-faint">{{ snapshot.timestamp or t.idle }}</span>
+<!-- Supplier Connections Modal (Always in DOM for live HTMX OOB updates) -->
+<div x-show="suppliersOpen" x-cloak
+     role="dialog" aria-modal="true" aria-label="{{ t.suppliers_modal_title }}"
+     @click="suppliersOpen = false"
+     x-transition:enter="transition ease-out duration-150"
+     x-transition:enter-start="opacity-0"
+     x-transition:enter-end="opacity-100"
+     x-transition:leave="transition ease-in duration-100"
+     x-transition:leave-start="opacity-100"
+     x-transition:leave-end="opacity-0"
+     class="fixed inset-0 z-[80] bg-black/50 backdrop-blur-[3px] flex items-center justify-center p-4">
+  <div @click.stop
+       x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-180"
+       x-transition:enter-start="opacity-0 scale-95 translate-y-2"
+       x-transition:enter-end="opacity-100 scale-100 translate-y-0"
+       x-transition:leave="transition ease-in duration-100"
+       x-transition:leave-start="opacity-100 scale-100"
+       x-transition:leave-end="opacity-0 scale-95"
+       class="w-full max-w-[460px] rounded-[14px] border border-line bg-surface card-surface shadow-[0_24px_64px_rgba(0,0,0,0.35)] overflow-hidden">
+    <div class="px-5 py-4 border-b border-line flex items-start justify-between gap-3">
+      <div>
+        <h2 class="text-[15px] font-semibold text-ink">{{ t.suppliers_modal_title }}</h2>
+        <p class="text-[12px] text-muted mt-0.5">{{ t.suppliers_modal_desc }}</p>
       </div>
-      {% if snapshot.query %}
-        <div class="rounded-[8px] border border-line bg-surface p-3 space-y-2 text-[12px]">
-          <div class="flex justify-between gap-2"><span class="text-muted">{{ t.query }}</span><span class="font-medium text-ink text-right truncate">{{ snapshot.query }}</span></div>
-          <div class="flex justify-between"><span class="text-muted">{{ t.listings }}</span><span class="font-mono text-ink">{{ snapshot.rows|length }}</span></div>
-          <div class="flex justify-between"><span class="text-muted">{{ t.in_stock_count }}</span><span class="font-mono text-success">{{ snapshot.rows|selectattr('stock', 'equalto', 'In stock')|list|length }}</span></div>
-          <div class="flex justify-between"><span class="text-muted">{{ t.time_taken }}</span><span class="font-mono text-ink">{{ '%.1f'|format((snapshot.duration_ms or 0) / 1000) }} {{ t.sec_unit }}</span></div>
-        </div>
-      {% else %}
-        <p class="text-[12px] text-faint">{{ t.no_snapshot }}</p>
-      {% endif %}
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button"
+                hx-post="/api/suppliers/check"
+                hx-target="#supplier-rail"
+                hx-swap="innerHTML"
+                hx-disabled-elt="this"
+                class="h-7 px-2.5 rounded-[6px] border border-line bg-canvas text-[11px] font-medium text-ink hover:bg-subtle hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer disabled:opacity-50">
+          <svg class="spin-on-req w-3 h-3 text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/>
+            <path d="M13.5 2.5v2.8h-2.8"/>
+          </svg>
+          <span>{{ t.suppliers_check_all }}</span>
+        </button>
+        <button type="button" @click="suppliersOpen = false" aria-label="Close"
+                class="h-7 w-7 rounded-[6px] border border-line bg-canvas text-muted hover:text-ink hover:border-line-strong flex items-center justify-center t-surface cursor-pointer">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/>
+          </svg>
+        </button>
+      </div>
     </div>
 
-    <div class="p-4 border-b border-line space-y-2">
-      <span class="text-[12px] font-medium text-muted">{{ t.safety_title }}</span>
-      <div class="rounded-[8px] border border-line bg-surface p-3 text-[12px] leading-relaxed text-body">
-        {{ t.safety_note }}
-      </div>
+    <div class="p-4 max-h-[60vh] overflow-y-auto" data-lenis-prevent>
+      <ul id="supplier-rail" class="space-y-1.5">
+        {% include "partials/suppliers_rail.html" %}
+      </ul>
     </div>
 
-    <div class="p-4 space-y-2">
-      <span class="text-[12px] font-medium text-muted">{{ t.assistant_status }}</span>
-      <div class="rounded-[8px] border border-line bg-surface p-3 space-y-2 text-[12px]">
-        <div class="flex justify-between">
-          <span class="text-muted">{{ t.assistant_status }}</span>
-          <span class="inline-flex items-center gap-1.5 font-medium text-ink">
-            <span class="h-1.5 w-1.5 rounded-full {% if ollama_online %}bg-success{% else %}bg-warn{% endif %}"></span>
-            {{ t.ai_ready if ollama_online else t.ai_offline }}
-          </span>
-        </div>
-        <div class="flex justify-between">
-          <span class="text-muted">{{ t.shops_connected }}</span>
-          <span class="font-mono text-ink">{{ suppliers|selectattr('logged_in')|list|length }} / {{ suppliers|length }}</span>
-        </div>
-      </div>
+    <div class="px-5 py-3 border-t border-line bg-canvas/70 text-[11px] text-muted">
+      {{ t.read_only_footer }}
     </div>
-    </div>
-  </aside>
-
+  </div>
 </div>
 
-<!-- Subtle Toast Confirmation -->
+<!-- Preferences & Account Modal -->
+<div x-show="settingsOpen" x-cloak
+     role="dialog" aria-modal="true" aria-label="{{ t.settings_title }}"
+     @click="settingsOpen = false"
+     x-transition:enter="transition ease-out duration-150"
+     x-transition:enter-start="opacity-0"
+     x-transition:enter-end="opacity-100"
+     x-transition:leave="transition ease-in duration-100"
+     x-transition:leave-start="opacity-100"
+     x-transition:leave-end="opacity-0"
+     class="fixed inset-0 z-[80] bg-black/50 backdrop-blur-[3px] flex items-center justify-center p-4">
+  <div @click.stop
+       x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-180"
+       x-transition:enter-start="opacity-0 scale-95 translate-y-2"
+       x-transition:enter-end="opacity-100 scale-100 translate-y-0"
+       x-transition:leave="transition ease-in duration-100"
+       x-transition:leave-start="opacity-100 scale-100"
+       x-transition:leave-end="opacity-0 scale-95"
+       class="w-full max-w-[440px] rounded-[14px] border border-line bg-surface card-surface shadow-[0_24px_64px_rgba(0,0,0,0.35)] overflow-hidden">
+    <div class="px-5 py-4 border-b border-line flex items-center justify-between gap-3">
+      <h2 class="text-[15px] font-semibold text-ink">{{ t.settings_title }}</h2>
+      <button type="button" @click="settingsOpen = false" aria-label="Close"
+              class="h-7 w-7 rounded-[6px] border border-line bg-canvas text-muted hover:text-ink hover:border-line-strong flex items-center justify-center t-surface cursor-pointer">
+        <svg class="w-3.5 h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="p-5 space-y-4">
+      <!-- Account Card -->
+      <div class="rounded-[10px] border border-line bg-canvas p-3.5 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <span class="h-9 w-9 rounded-full border border-accent/30 bg-accent/10 text-[13px] font-semibold text-accent flex items-center justify-center shrink-0">
+            {{ (user.display_name or user.username)[:1]|upper }}
+          </span>
+          <div class="min-w-0">
+            <div class="text-[13px] font-semibold text-ink truncate">{{ user.display_name }}</div>
+            <div class="font-mono text-[11px] text-muted truncate">@{{ user.username }} · {% if user.role == 'owner' %}{{ t.role_owner }}{% else %}{{ t.role_staff }}{% endif %}</div>
+          </div>
+        </div>
+        <form method="post" action="/api/auth/logout">
+          <button type="submit"
+                  class="h-8 px-3 rounded-[7px] border border-line bg-surface text-[12px] font-medium text-danger hover:bg-danger/10 hover:border-danger/40 t-surface cursor-pointer">
+            {{ t.sign_out }}
+          </button>
+        </form>
+      </div>
+
+      <!-- Preference Rows -->
+      <div class="divide-y divide-line rounded-[10px] border border-line bg-canvas/50">
+        <!-- Theme -->
+        <div class="px-3.5 py-3 flex items-center justify-between gap-3">
+          <span class="text-[13px] font-medium text-ink">{{ t.settings_appearance }}</span>
+          <div class="flex items-center gap-2.5">
+            <span class="text-[12px] text-muted select-none" x-text="dark ? '{{ t.dark }}' : '{{ t.light }}'"></span>
+            <button type="button" role="switch" :aria-checked="dark.toString()" @click="toggleTheme()"
+                    :aria-label="dark ? 'Switch to light mode' : 'Switch to dark mode'"
+                    class="apple-switch shrink-0">
+              <span class="apple-switch-thumb pointer-events-none"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Language -->
+        <div class="px-3.5 py-3 flex items-center justify-between gap-3">
+          <span class="text-[13px] font-medium text-ink">{{ t.settings_language }}</span>
+          <div class="inline-flex items-center rounded-[7px] border border-line bg-surface p-0.5 font-mono text-[11px]" role="group" aria-label="Language switch">
+            <button id="lang-btn-en" type="button"
+                    hx-get="/lang/en" hx-select="#app-shell" hx-target="#app-shell" hx-swap="outerHTML transition:true"
+                    :aria-pressed="('{{ lang }}' === 'en').toString()"
+                    class="w-9 h-6 flex items-center justify-center rounded-[5px] t-surface cursor-pointer {% if lang == 'en' %}bg-ink text-on-primary font-medium{% else %}text-muted hover:text-ink{% endif %}">
+              EN
+            </button>
+            <button id="lang-btn-th" type="button"
+                    hx-get="/lang/th" hx-select="#app-shell" hx-target="#app-shell" hx-swap="outerHTML transition:true"
+                    :aria-pressed="('{{ lang }}' === 'th').toString()"
+                    class="w-9 h-6 flex items-center justify-center rounded-[5px] t-surface cursor-pointer {% if lang == 'th' %}bg-ink text-on-primary font-medium{% else %}text-muted hover:text-ink{% endif %}">
+              TH
+            </button>
+          </div>
+        </div>
+
+        <!-- AI Model -->
+        <div class="px-3.5 py-3 flex items-center justify-between gap-3">
+          <span class="text-[13px] font-medium text-ink shrink-0">{{ t.settings_ai_model }}</span>
+          <div class="flex items-center gap-1.5 min-w-0">
+            <div id="model-picker" class="flex items-center min-w-0">
+              {% include "partials/model_select.html" %}
+            </div>
+            <button type="button"
+                    hx-get="/api/models"
+                    hx-target="#model-picker"
+                    hx-swap="innerHTML"
+                    hx-on::after-request="Alpine.$data(document.getElementById('app-shell')).notify('{{ t.toast_models_refreshed }}', 'info')"
+                    title="Refresh installed Ollama models"
+                    aria-label="Refresh Ollama models"
+                    class="h-7 w-7 shrink-0 rounded-[6px] border border-line bg-surface text-muted hover:text-ink hover:border-line-strong flex items-center justify-center t-surface cursor-pointer">
+              <svg class="spin-on-req w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/>
+                <path d="M13.5 2.5v3h-3"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Technical / Raw Details Toggle -->
+        <div class="px-3.5 py-3 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="text-[13px] font-medium text-ink">{{ t.settings_dev_details }}</div>
+            <div class="text-[11px] leading-snug text-muted mt-0.5">{{ t.settings_dev_details_desc }}</div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span class="text-[12px] text-muted select-none" x-text="showRawTraces ? '{{ t.settings_on }}' : '{{ t.settings_off }}'"></span>
+            <button type="button" role="switch" :aria-checked="showRawTraces.toString()" @click="toggleRawTraces()"
+                    aria-label="{{ t.settings_dev_details }}"
+                    title="{{ t.settings_dev_details_desc }}"
+                    :class="showRawTraces ? 'bg-accent border-accent' : 'bg-subtle border-line-strong'"
+                    class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 t-surface cursor-pointer">
+              <span :class="showRawTraces ? 'translate-x-4' : 'translate-x-0'"
+                    class="pointer-events-none inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform duration-150"></span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ⌘K Command Palette Modal -->
+<div x-show="cmdOpen" x-cloak
+     role="dialog" aria-modal="true" aria-label="Command palette"
+     @click="cmdOpen = false"
+     x-transition:enter="transition ease-out duration-150"
+     x-transition:enter-start="opacity-0"
+     x-transition:enter-end="opacity-100"
+     x-transition:leave="transition ease-in duration-100"
+     x-transition:leave-start="opacity-100"
+     x-transition:leave-end="opacity-0"
+     class="fixed inset-0 z-[90] bg-black/50 backdrop-blur-[3px] flex items-start justify-center pt-[12vh] px-4">
+  <div @click.stop
+       x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-180"
+       x-transition:enter-start="opacity-0 scale-95 -translate-y-2"
+       x-transition:enter-end="opacity-100 scale-100 translate-y-0"
+       x-transition:leave="transition ease-in duration-100"
+       x-transition:leave-start="opacity-100 scale-100"
+       x-transition:leave-end="opacity-0 scale-95"
+       class="w-full max-w-[540px] rounded-[14px] border border-line bg-surface card-surface shadow-[0_24px_64px_rgba(0,0,0,0.4)] overflow-hidden">
+    <div class="flex items-center gap-2.5 px-4 py-3 border-b border-line">
+      <svg class="w-4 h-4 text-accent shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+        <circle cx="7.25" cy="7.25" r="4.5"/>
+        <path d="M10.75 10.75L14 14"/>
+      </svg>
+      <input id="cmd-input" type="text" x-model="cmdQuery" @input="cmdActive = 0"
+             @keydown.arrow-down.prevent="cmdActive = cmdItems.length ? (cmdActive + 1) % cmdItems.length : 0"
+             @keydown.arrow-up.prevent="cmdActive = cmdItems.length ? (cmdActive - 1 + cmdItems.length) % cmdItems.length : 0"
+             @keydown.enter.prevent="runCmd(cmdItems[cmdActive])"
+             placeholder="{{ t.cmd_placeholder }}"
+             class="composer-textarea flex-1 bg-transparent text-[14px] text-ink placeholder:text-faint">
+      <kbd class="rounded-[4px] border border-line bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-muted">Esc</kbd>
+    </div>
+
+    <div class="max-h-[340px] overflow-y-auto p-1.5" data-lenis-prevent>
+      <template x-for="(item, i) in cmdItems" :key="item.id">
+        <div>
+          <div x-show="i === 0 || cmdItems[i - 1].group !== item.group"
+               class="px-2.5 pt-2 pb-1 font-mono text-[10px] font-medium uppercase tracking-[0.05em] text-faint"
+               x-text="item.group"></div>
+          <button type="button"
+                  @click="runCmd(item)"
+                  @mouseenter="cmdActive = i"
+                  :class="cmdActive === i ? 'bg-accent/10 text-ink' : 'text-body hover:bg-subtle/60'"
+                  class="w-full px-2.5 py-2 rounded-[8px] flex items-center justify-between gap-3 text-left text-[13px] t-surface cursor-pointer">
+            <span class="flex items-center gap-2 min-w-0">
+              <span x-show="item.status"
+                    class="h-1.5 w-1.5 rounded-full shrink-0"
+                    :class="item.status === 'out' ? 'bg-danger' : (item.status === 'low' ? 'bg-warn' : 'bg-success')"
+                    aria-hidden="true"></span>
+              <span class="truncate font-medium" :class="cmdActive === i ? 'text-ink' : 'text-ink/90'" x-text="item.label"></span>
+            </span>
+            <span class="shrink-0 font-mono text-[11px] text-muted" x-text="item.meta"></span>
+          </button>
+        </div>
+      </template>
+
+      <div x-show="cmdItems.length === 0" class="px-4 py-8 text-center text-[13px] text-muted">
+        {{ t.cmd_empty }}
+      </div>
+    </div>
+
+    <div class="px-4 py-2 border-t border-line bg-canvas/70 flex items-center justify-between text-[11px] text-muted">
+      <div class="flex items-center gap-3">
+        <span class="inline-flex items-center gap-1"><kbd class="px-1 rounded border border-line bg-surface font-mono text-[10px]">↑↓</kbd> {{ t.cmd_hint_nav }}</span>
+        <span class="inline-flex items-center gap-1"><kbd class="px-1 rounded border border-line bg-surface font-mono text-[10px]">↵</kbd> {{ t.cmd_hint_select }}</span>
+      </div>
+      <span class="inline-flex items-center gap-1"><kbd class="px-1 rounded border border-line bg-surface font-mono text-[10px]">Esc</kbd> {{ t.cmd_hint_close }}</span>
+    </div>
+  </div>
+</div>
+
+<!-- Semantic Toast Confirmation -->
 <div x-show="toast" x-cloak
-     x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-200"
-     x-transition:enter-start="opacity-0 translate-y-2"
-     x-transition:enter-end="opacity-100 translate-y-0"
-     x-transition:leave="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-150"
-     x-transition:leave-start="opacity-100 translate-y-0"
-     x-transition:leave-end="opacity-0 translate-y-2"
+     x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-180"
+     x-transition:enter-start="opacity-0 translate-y-2 scale-95"
+     x-transition:enter-end="opacity-100 translate-y-0 scale-100"
+     x-transition:leave="transition ease-in duration-120"
+     x-transition:leave-start="opacity-100 translate-y-0 scale-100"
+     x-transition:leave-end="opacity-0 translate-y-2 scale-95"
      role="status" aria-live="polite"
-     class="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-[8px] border border-line bg-surface px-3.5 py-2 text-[12px] font-medium text-ink shadow-[0_4px_12px_rgba(0,0,0,0.08)]">
-  <span class="h-1.5 w-1.5 rounded-full bg-success shrink-0"></span>
+     class="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-[9px] border border-line bg-surface card-surface px-3.5 py-2 text-[12px] font-medium text-ink shadow-[0_8px_24px_rgba(0,0,0,0.18)]">
+  <span class="h-2 w-2 rounded-full shrink-0"
+        :class="toastType === 'error' ? 'bg-danger' : (toastType === 'info' ? 'bg-accent' : 'bg-success')"
+        aria-hidden="true"></span>
   <span x-text="toast"></span>
 </div>
 </div>
 
 <script>
   window.__OLLAMA_MODELS__ = {{ ollama_models|tojson }};
-  window.__INITIAL_ITEMS__ = {{ (snapshot.query.split(', ') if snapshot.query else [])|map('trim')|select|list|tojson }}.map(name => ({ name, suggestions: [], activeIdx: -1, open: false }));
+  window.__INITIAL_ITEMS__ = {{ (snapshot.query.split(', ') if snapshot.query else [])|map('trim')|select|list|tojson }}.map(name => ({ name, suggestions: [], activeIdx: -1, open: false, _reqId: 0 }));
+</script>
+<script id="cmd-history-data" type="application/json">{% set hist_min = [] %}{% for h in history %}{% set _ = hist_min.append({'query': h.query, 'count': h.count, 'timestamp': h.timestamp}) %}{% endfor %}{{ hist_min|tojson }}</script>
+<script id="cmd-stock-data" type="application/json">{% set stk_min = [] %}{% for s in stock_items[:60] %}{% set _ = stk_min.append({'name': s.name, 'qty': s.qty, 'unit': s.unit, 'status': s.status}) %}{% endfor %}{{ stk_min|tojson }}</script>
+<script>
+  try { window.__CMD_HISTORY__ = JSON.parse(document.getElementById('cmd-history-data').textContent || '[]'); } catch (_) { window.__CMD_HISTORY__ = []; }
+  try { window.__CMD_STOCK__ = JSON.parse(document.getElementById('cmd-stock-data').textContent || '[]'); } catch (_) { window.__CMD_STOCK__ = []; }
 </script>
 <script src="/static/vendor/lenis.min.js"></script>
-<script src="/static/app.js?v=3"></script>
+<script src="/static/app.js?v=4"></script>
 </body>
 </html>
