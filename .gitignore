@@ -49,6 +49,7 @@ npm-debug.log*
 .DS_Store
 .idea/
 .vscode/
+.agent/
 .agents/
 .impeccable/
 DESIGN*.md

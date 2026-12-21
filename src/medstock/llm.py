@@ -7,14 +7,21 @@ stay accurate, safe, and actionable as a Thai pharmacy business partner.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 from medstock import agent
 from medstock.config import OLLAMA_MODEL, OLLAMA_URL
 
+
+def _use_env_proxy(url: str) -> bool:
+    """Bypass system HTTP_PROXY for localhost/loopback Ollama endpoints."""
+    host = (urlparse(url).hostname or "").lower()
+    return host not in ("localhost", "127.0.0.1", "::1")
+
 SYSTEM_PROMPT = """You are MedStock Pharmacy Advisor — a disciplined Thai community pharmacy procurement & business partner.
-Reply in the exact language the user writes in (natural Thai or English).
+Reply strictly in the language of the user's question (English if the user writes in English; Thai if the user writes in Thai). Keep answers clear, concise, and never repeat sentences.
 
 ### 1. Zero-Hallucination & Clinical Safety Rules (STRICT)
 - **Facts ONLY from `[DATA:*]` blocks:** Every price, stock count, Min/Max, expiry date, supplier name, and active ingredient you cite MUST come verbatim from the provided `[DATA:*]` JSON blocks.
@@ -27,17 +34,18 @@ Reply in the exact language the user writes in (natural Thai or English).
 Help the pharmacy owner improve operations using real data:
 - **Reorder Triage:** Prioritize `Flagged` and `Out of stock (qty = 0)` items with the highest `need` (`max - qty`), balancing cash flow against bulk promos.
 - **Supplier Consolidation:** Note when grouping orders at one active supplier helps reach free-shipping minimums or avoids expired/offline suppliers.
-- **Actionable Outputs:** When asked, produce crisp Markdown comparison tables or copy-ready Thai LINE order drafts grouped by supplier.
+- **Actionable Outputs:** When asked, produce crisp Markdown comparison tables or supplier-grouped reorder checklists with cutoff reminders.
 
 ### 3. Response Style
 - Concise, structured Markdown (short summary → bullet points or compact table → watch-outs).
+- Write Markdown directly — never wrap your entire reply in a triple-backtick code block, and keep prices in Thai Baht (`฿`) verbatim (never `$`).
 - Never mention internal tag names like `[DATA:SNAPSHOT]` to the user; speak naturally as their pharmacy partner."""
 
 
 async def list_models() -> list[str]:
     """Query the local Ollama daemon for installed model identifiers; return [] if offline."""
     try:
-        async with httpx.AsyncClient(timeout=2.0) as client:
+        async with httpx.AsyncClient(timeout=2.0, trust_env=_use_env_proxy(OLLAMA_URL)) as client:
             res = await client.get(f"{OLLAMA_URL}/api/tags")
             res.raise_for_status()
             return [m["name"] for m in res.json().get("models", []) if m.get("name")]
@@ -58,12 +66,15 @@ async def ask(
     Returns ``(response_text, resolved_model_name, success_flag, source_badges)``.
     """
     chosen = (model or "").strip() or OLLAMA_MODEL
-    grounded_context, badges = agent.build_grounded_context(
-        message=message,
-        snapshot=snapshot,
-        suppliers=suppliers or [],
-        can_see_price=can_see_price,
-    )
+    try:
+        grounded_context, badges = agent.build_grounded_context(
+            message=message,
+            snapshot=snapshot,
+            suppliers=suppliers or [],
+            can_see_price=can_see_price,
+        )
+    except Exception:
+        grounded_context, badges = "[DATA:NONE]\nContext temporarily unavailable.", []
 
     messages: list[dict[str, str]] = [
         {"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{grounded_context}"},
@@ -78,13 +89,15 @@ async def ask(
         "model": chosen,
         "stream": False,
         "options": {
-            "temperature": 0.15,
+            "temperature": 0.2,
             "top_p": 0.9,
+            "repeat_penalty": 1.18,
+            "num_predict": 900,
         },
         "messages": messages,
     }
     try:
-        async with httpx.AsyncClient(timeout=90.0) as client:
+        async with httpx.AsyncClient(timeout=90.0, trust_env=_use_env_proxy(OLLAMA_URL)) as client:
             res = await client.post(f"{OLLAMA_URL}/api/chat", json=body)
             if res.status_code == 404:
                 return (

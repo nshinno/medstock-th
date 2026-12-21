@@ -47,7 +47,7 @@ python -m playwright install chromium
 
 ```bash
 # Recommended for Thai language (SCB 10X Typhoon)
-ollama pull scb10x/typhoon2.1-gemma3-4b
+ollama pull scb10x/typhoon2.5-qwen3-4b
 
 # Lightweight bilingual alternative (~1 GB)
 ollama pull qwen2.5:1.5b
@@ -108,9 +108,9 @@ Open your browser and go to:
 
 **http://127.0.0.1:8000**
 
-- **Search & Compare:** Type one or more medicine names (use **+ Add medicine** for batches) and click **Search**. Searches run silently in the background (`headless=True`).
-- **Assistant:** Switch to the **Assistant** tab, pick your Ollama model, and ask questions about the latest search results in Thai or English.
-- **Theme Switch:** Use the toggle in the top-right corner to switch between Light and Dark mode.
+- **Search & Compare:** Type one or more medicine names (use **+ Add another medicine** for batches) and click **Search**. Searches run silently in the background (`headless=True`).
+- **Assistant:** Switch to **Assistant** via the top-bar switcher (or press `3`), pick your Ollama model in **Preferences**, and ask questions about the latest search results in Thai or English.
+- **Theme & Language:** Click your account at the bottom-left of the sidebar to open **Preferences** for Light/Dark mode, EN/TH language, and AI model selection.
 
 To stop the app, press `Ctrl + C` in the Terminal.
 
@@ -154,7 +154,7 @@ Select the supplier, type a medicine name and press **Enter** (wait for the resu
 | Problem | Fix |
 |---|---|
 | **`Sign-in expired` warning in the UI** | Click **Sign in again** directly in the sidebar or warning banner (or re-run `python scripts/login_setup.py`). |
-| **`Ollama offline` in the right panel** | Open the Ollama app (or run `ollama serve`), then click the **Refresh (↻)** button next to the model dropdown. |
+| **`Ollama offline` or empty model list** | Open the Ollama app (or run `ollama serve`), then open **Preferences** and click the **Refresh (↻)** button next to AI Model. |
 | **`fastapi: command not found` or `please install fastapi[standard]`** | Make sure you ran `conda activate medstock-th` and `pip install -r requirements.txt`. |
 | **Raw `{% if suppliers %}` text appears in the browser** | Do not open `index.html` directly from Finder/Explorer. Always start `fastapi dev src/medstock/web/app.py` and open `http://127.0.0.1:8000`. |
 | **`This browser or app may not be secure` (Google Sign-In)** | Google blocks automated browsers from Google OAuth. Use the supplier's standard username/password login instead. |

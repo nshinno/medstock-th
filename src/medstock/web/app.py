@@ -24,13 +24,24 @@ from fastapi.templating import Jinja2Templates
 from playwright.async_api import async_playwright
 
 from medstock import catalog, collector, db, llm, voice
-from medstock.config import AUTH_DIR, CACHE_DIR, DATABASE_URL, OLLAMA_MODEL, OLLAMA_URL, SUPPLIERS, login_file, supplier_id
+from medstock.config import (
+    AUTH_DIR,
+    CACHE_DIR,
+    DATABASE_URL,
+    OLLAMA_MODEL,
+    OLLAMA_URL,
+    SUPPLIERS,
+    login_file,
+    supplier_id,
+    supplier_name,
+    supplier_product_fallback_url,
+    supplier_schedule,
+)
 from medstock.parsing import (
     classify_expiry,
-    clean_display_title,
-    extract_brand_fallback,
     extract_dosage_form,
     parse_listing,
+    parse_price_tiers,
 )
 from medstock.search_utils import classify_match, dedup_key
 from medstock.suppliers import ADAPTERS
@@ -124,34 +135,69 @@ def _load_stock_view(lang: str) -> list[dict]:
 
 
 def _localize_groups(groups: list[dict], lang: str, t: dict[str, str], can_see_price: bool = True) -> list[dict]:
-    """Attach language-specific unit, dosage form, brand, expiry cue, and role-gated price labels."""
+    """Attach language-specific unit, dosage form, expiry cue, and role-gated price labels."""
     localized = []
     for g in groups:
         loc_rows = []
         for r in g.get("rows", []):
             raw_item = r.get("raw_item", "")
+            raw_text = r.get("raw_text") or raw_item
             unit_raw = r.get("unit", "-")
-            form_key = r.get("dosage_form") or extract_dosage_form(f"{raw_item} {unit_raw}")
-            brand_clean = extract_brand_fallback(raw_item, r.get("brand", "-"))
+            # Re-evaluate dosage form from live heuristics so newly added categories (e.g. Solution) apply to cached rows too.
+            form_key = extract_dosage_form(f"{raw_item} {unit_raw}")
             exp_state = classify_expiry(r.get("expiry_key", ""))
             exp_badge = {
                 "expired": t["exp_expired"],
                 "critical": t["exp_6m"],
                 "warn": t["exp_1y"],
             }.get(exp_state, "")
+            raw_tiers = r.get("price_tiers") or parse_price_tiers(raw_text)
+            loc_tiers = []
+            if can_see_price and raw_tiers:
+                base_unit_label = localize_unit(raw_tiers[0]["unit"], lang)
+                for tier in raw_tiers:
+                    u_lbl = localize_unit(tier["unit"], lang)
+                    vol = int(tier.get("volume") or 1)
+                    min_qty = int(tier.get("min_qty") or 1)
+                    label = u_lbl
+                    if vol > 1:
+                        label = f"{u_lbl} (x{vol})"
+                    if min_qty > 1:
+                        label = f"{label} · ≥{min_qty}"
+                    per_base = f"{tier['price_num'] / vol:,.2f} ฿/{base_unit_label}" if vol > 1 else ""
+                    loc_tiers.append({
+                        "unit": tier["unit"],
+                        "unit_display": u_lbl,
+                        "label": label,
+                        "price": tier["price"],
+                        "price_num": tier["price_num"],
+                        "volume": vol,
+                        "min_qty": min_qty,
+                        "per_base": per_base,
+                    })
+            sup_clean = _nice(supplier_id(r.get("supplier", ""))) if r.get("supplier") else ""
+            sup_sid = supplier_id(sup_clean)
+            sched = supplier_schedule(sup_sid, lang)
+            raw_url = str(r.get("product_url") or "").strip()
+            safe_url = raw_url if raw_url.startswith(("http://", "https://")) else supplier_product_fallback_url(
+                sup_sid, raw_item or g["medicine"]
+            )
             loc_rows.append({
                 **r,
+                "supplier": sup_clean or r.get("supplier", ""),
+                "product_url": safe_url,
                 "price": r.get("price", "-") if can_see_price else t["price_restricted"],
                 "price_num": r.get("price_num") if can_see_price else None,
-                "raw_text": (r.get("raw_text") or raw_item) if can_see_price else raw_item,
-                "display_item": clean_display_title(raw_item),
-                "brand_display": brand_clean,
+                "price_tiers": loc_tiers,
+                "raw_text": raw_text if can_see_price else raw_item,
                 "dosage_form": form_key,
                 "form_display": localize_form(form_key, lang),
                 "unit_display": localize_unit(unit_raw, lang),
                 "stock_label": t[STOCK_KEYS.get(r.get("stock", "Unknown"), "stock_unknown")],
                 "expiry_state": exp_state,
                 "expiry_badge": exp_badge,
+                "supplier_order_before": sched["order_before"],
+                "supplier_arrived": sched["arrived"],
             })
         localized.append({
             "medicine": g["medicine"],
@@ -206,23 +252,27 @@ async def _close_login_session(sid: str) -> None:
     sess = LOGIN_SESSIONS.pop(sid, None)
     if not sess:
         return
-    try:
-        await sess["browser"].close()
-    except Exception:
-        pass
-    try:
-        await sess["pw"].stop()
-    except Exception:
-        pass
+
+    async def _shutdown() -> None:
+        try:
+            await sess["browser"].close()
+        except Exception:
+            pass
+        try:
+            await sess["pw"].stop()
+        except Exception:
+            pass
+
+    await collector.run_on_playwright_loop(_shutdown())
 
 
 def _nice(sid: str) -> str:
-    """Convert a snake_case supplier identifier into a title-cased display label."""
-    return sid.replace("_", " ").title()
+    """Resolve a snake_case supplier identifier to its canonical SUPPLIERS display label."""
+    return supplier_name(sid)
 
 
-def _supplier_statuses() -> list[dict]:
-    """Report authentication and live runtime health for each configured supplier."""
+def _supplier_statuses(lang: str = "en") -> list[dict]:
+    """Report authentication, live runtime health, and delivery timetable for each supplier."""
     statuses = []
     for name in SUPPLIERS:
         sid = supplier_id(name)
@@ -233,7 +283,18 @@ def _supplier_statuses() -> list[dict]:
             state = "no_auth"
         else:
             state = SUPPLIER_STATE.get(sid, "ok")
-        statuses.append({"id": sid, "name": name, "logged_in": has_auth and state == "ok", "state": state})
+        sched = supplier_schedule(sid, lang)
+        statuses.append({
+            "id": sid,
+            "name": name,
+            "url": supplier_product_fallback_url(sid),
+            "logged_in": has_auth and state == "ok",
+            "state": state,
+            "order_before": sched["order_before"],
+            "arrived": sched["arrived"],
+            "cutoff_state": sched["cutoff_state"],
+            "cutoff_label": sched["cutoff_label"],
+        })
     return statuses
 
 
@@ -324,6 +385,40 @@ def set_language(lang: str, next: str = "/"):
     return res
 
 
+def _render_results(request: Request) -> HTMLResponse:
+    """Render the active SNAPSHOT into partials/results.html with role-gated prices & OOB updates."""
+    lang, t = get_t(request)
+    user = _get_current_user(request)
+    can_see_price = user["role"] == "owner"
+    return templates.TemplateResponse(request, "partials/results.html", {
+        "lang": lang,
+        "t": t,
+        "user": user,
+        "can_see_price": can_see_price,
+        "suppliers": _supplier_statuses(lang),
+        "groups": _localize_groups(SNAPSHOT["groups"], lang, t, can_see_price=can_see_price),
+        "rows": SNAPSHOT["rows"],
+        "warnings": SNAPSHOT["warnings"],
+        "traces": SNAPSHOT["traces"],
+        "duration_ms": SNAPSHOT["duration_ms"],
+        "timestamp": SNAPSHOT["timestamp"],
+        "history": HISTORY,
+        "snapshot": SNAPSHOT,
+    })
+
+
+def _render_stock(request: Request) -> HTMLResponse:
+    """Render the refreshed Pharmacy Stock table partial for the current user."""
+    lang, t = get_t(request)
+    user = _get_current_user(request)
+    return templates.TemplateResponse(request, "partials/stock.html", {
+        "stock_items": _load_stock_view(lang),
+        "t": t,
+        "user": user,
+        "can_see_price": user["role"] == "owner",
+    })
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     """Render the primary 3-pane workspace shell, preserving any active search table."""
@@ -339,7 +434,7 @@ async def index(request: Request):
         "user": user,
         "can_see_price": can_see_price,
         "stock_items": stock_items,
-        "suppliers": _supplier_statuses(),
+        "suppliers": _supplier_statuses(lang),
         "history": HISTORY,
         "snapshot": SNAPSHOT,
         "groups": groups,
@@ -414,7 +509,7 @@ async def search(
         groups.append({"medicine": name, "rows": r_rows})
 
     duration_ms = int((time.perf_counter() - t0) * 1000)
-    ts = datetime.now().strftime("%H:%M:%S")
+    ts = datetime.now().strftime("%d/%m %H:%M")
     label = ", ".join(names)
 
     SNAPSHOT.update(
@@ -441,32 +536,12 @@ async def search(
         del HISTORY[12:]
         _save_history()
 
-    lang, t = get_t(request)
-    user = _get_current_user(request)
-    can_see_price = user["role"] == "owner"
-    return templates.TemplateResponse(request, "partials/results.html", {
-        "lang": lang,
-        "t": t,
-        "user": user,
-        "can_see_price": can_see_price,
-        "suppliers": _supplier_statuses(),
-        "groups": _localize_groups(groups, lang, t, can_see_price=can_see_price),
-        "rows": rows,
-        "warnings": warnings,
-        "traces": traces,
-        "duration_ms": duration_ms,
-        "timestamp": ts,
-        "history": HISTORY,
-        "snapshot": SNAPSHOT,
-    })
+    return _render_results(request)
 
 
 @app.get("/api/history/{index}", response_class=HTMLResponse)
 def load_history_item(request: Request, index: int):
     """Restore a saved session history entry directly into the comparison table."""
-    lang, t = get_t(request)
-    user = _get_current_user(request)
-    can_see_price = user["role"] == "owner"
     if 0 <= index < len(HISTORY):
         entry = HISTORY[index]
         groups = entry.get("groups", [])
@@ -480,21 +555,7 @@ def load_history_item(request: Request, index: int):
             duration_ms=entry.get("duration_ms", 0),
             timestamp=entry.get("timestamp"),
         )
-        return templates.TemplateResponse(request, "partials/results.html", {
-            "lang": lang,
-            "t": t,
-            "user": user,
-            "can_see_price": can_see_price,
-            "suppliers": _supplier_statuses(),
-            "groups": _localize_groups(groups, lang, t, can_see_price=can_see_price),
-            "rows": rows,
-            "warnings": SNAPSHOT["warnings"],
-            "traces": SNAPSHOT["traces"],
-            "duration_ms": SNAPSHOT["duration_ms"],
-            "timestamp": SNAPSHOT["timestamp"],
-            "history": HISTORY,
-            "snapshot": SNAPSHOT,
-        })
+        return _render_results(request)
     return HTMLResponse("")
 
 
@@ -613,69 +674,49 @@ def stock_add(
     stock_max: int = Form(0),
 ):
     """Add a new medicine to pharmacy_stock and return the refreshed stock partial."""
-    lang, t = get_t(request)
-    user = _get_current_user(request)
     if db.is_configured() and name.strip():
         db.add_stock_item(sku, name, location, qty, unit, stock_min, stock_max)
-    return templates.TemplateResponse(request, "partials/stock.html", {
-        "stock_items": _load_stock_view(lang), "t": t, "user": user, "can_see_price": user["role"] == "owner",
-    })
+    return _render_stock(request)
 
 
 @app.post("/api/stock/{item_id}/qty", response_class=HTMLResponse)
 def stock_set_qty(request: Request, item_id: int, qty: int = Form(...)):
     """Update on-hand quantity for a stock item."""
-    lang, t = get_t(request)
-    user = _get_current_user(request)
     if db.is_configured():
         db.update_stock_item(item_id, qty=qty)
-    return templates.TemplateResponse(request, "partials/stock.html", {
-        "stock_items": _load_stock_view(lang), "t": t, "user": user, "can_see_price": user["role"] == "owner",
-    })
+    return _render_stock(request)
 
 
 @app.post("/api/stock/{item_id}/flag", response_class=HTMLResponse)
 def stock_toggle_flag(request: Request, item_id: int, flagged: bool = Form(...)):
     """Toggle reorder flag on a stock item (available to both Staff and Owner)."""
-    lang, t = get_t(request)
-    user = _get_current_user(request)
     if db.is_configured():
         db.update_stock_item(item_id, flagged=flagged)
-    return templates.TemplateResponse(request, "partials/stock.html", {
-        "stock_items": _load_stock_view(lang), "t": t, "user": user, "can_see_price": user["role"] == "owner",
-    })
+    return _render_stock(request)
 
 
 @app.delete("/api/stock/{item_id}", response_class=HTMLResponse)
 def stock_delete(request: Request, item_id: int):
     """Delete a stock item (Owner only)."""
-    lang, t = get_t(request)
-    user = _get_current_user(request)
-    if user["role"] == "owner" and db.is_configured():
+    if _is_owner(request) and db.is_configured():
         db.delete_stock_item(item_id)
-    return templates.TemplateResponse(request, "partials/stock.html", {
-        "stock_items": _load_stock_view(lang), "t": t, "user": user, "can_see_price": user["role"] == "owner",
-    })
+    return _render_stock(request)
 
 
 @app.post("/api/stock/import", response_class=HTMLResponse)
 async def stock_import_excel(request: Request, file: UploadFile | None = File(None)):
     """Import an uploaded .xlsx stock sheet (or local StockBal_MinMax.xlsx) into Supabase."""
-    lang, t = get_t(request)
-    user = _get_current_user(request)
     if db.is_configured():
         rows = catalog.parse_stock_sheet_bytes(await file.read()) if file else catalog.load_stock_records()
         if rows:
             db.import_stock_items(rows)
-    return templates.TemplateResponse(request, "partials/stock.html", {
-        "stock_items": _load_stock_view(lang), "t": t, "user": user, "can_see_price": user["role"] == "owner",
-    })
+    return _render_stock(request)
 
 
 @app.post("/api/suppliers/check", response_class=HTMLResponse)
 async def check_all_suppliers(request: Request):
     """Run headless preflight session verification across all suppliers and refresh the sidebar."""
-    _, t = get_t(request)
+    lang, t = get_t(request)
     results = await collector.preflight_check(sorted(ADAPTERS.keys()))
     for r in results:
         if r.status == collector.OK:
@@ -685,7 +726,7 @@ async def check_all_suppliers(request: Request):
         elif r.status == collector.ERROR:
             SUPPLIER_STATE[r.supplier] = "error"
     res = templates.TemplateResponse(request, "partials/suppliers_rail.html", {
-        "suppliers": _supplier_statuses(), "t": t, "oob_count": True,
+        "suppliers": _supplier_statuses(lang), "t": t, "oob_count": True,
     })
     res.headers["HX-Trigger"] = json.dumps({"login-toast": t["toast_status_checked"]})
     return res
@@ -694,47 +735,60 @@ async def check_all_suppliers(request: Request):
 @app.post("/api/suppliers/{sid}/login", response_class=HTMLResponse)
 async def start_supplier_login(request: Request, sid: str):
     """Launch a visible browser window so the Owner can sign in to a supplier manually."""
-    _, t = get_t(request)
+    lang, t = get_t(request)
     if not _is_owner(request):
         return HTMLResponse("", status_code=403)
     info = _find_supplier(sid)
     if info:
         name, url = info
         await _close_login_session(sid)
-        pw = await async_playwright().start()
-        try:
+
+        async def _open_session() -> dict | None:
+            pw = await async_playwright().start()
+            browser = None
             try:
-                browser = await pw.chromium.launch(channel="chrome", headless=False)
+                try:
+                    browser = await pw.chromium.launch(channel="chrome", headless=False)
+                except Exception:
+                    browser = await pw.chromium.launch(headless=False)
+                context = await browser.new_context()
+                page = await context.new_page()
+                try:
+                    await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+                except Exception:
+                    pass
+                return {"pw": pw, "browser": browser, "context": context, "name": name}
             except Exception:
-                browser = await pw.chromium.launch(headless=False)
-            context = await browser.new_context()
-            page = await context.new_page()
-            LOGIN_SESSIONS[sid] = {"pw": pw, "browser": browser, "context": context, "name": name}
-            try:
-                await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
-            except Exception:
-                pass
-        except Exception:
-            await _close_login_session(sid)
-            try:
-                await pw.stop()
-            except Exception:
-                pass
+                if browser is not None:
+                    try:
+                        await browser.close()
+                    except Exception:
+                        pass
+                try:
+                    await pw.stop()
+                except Exception:
+                    pass
+                return None
+
+        sess = await collector.run_on_playwright_loop(_open_session())
+        if sess:
+            LOGIN_SESSIONS[sid] = sess
     return templates.TemplateResponse(request, "partials/suppliers_rail.html", {
-        "suppliers": _supplier_statuses(), "t": t, "oob_count": True,
+        "suppliers": _supplier_statuses(lang), "t": t, "oob_count": True,
     })
 
 
 @app.post("/api/suppliers/{sid}/login/save", response_class=HTMLResponse)
 async def save_supplier_login(request: Request, sid: str):
     """Persist storage state from the open manual login window and mark the supplier active."""
-    _, t = get_t(request)
+    lang, t = get_t(request)
     sess = LOGIN_SESSIONS.get(sid)
     saved = False
     if sess:
         try:
             AUTH_DIR.mkdir(exist_ok=True)
-            await sess["context"].storage_state(path=str(login_file(sess["name"])))
+            path = str(login_file(sess["name"]))
+            await collector.run_on_playwright_loop(sess["context"].storage_state(path=path))
             SUPPLIER_STATE[sid] = "ok"
             for w in SNAPSHOT.get("warnings", []):
                 if w.get("sid") == sid:
@@ -744,7 +798,7 @@ async def save_supplier_login(request: Request, sid: str):
             saved = False
         await _close_login_session(sid)
     res = templates.TemplateResponse(request, "partials/suppliers_rail.html", {
-        "suppliers": _supplier_statuses(), "t": t, "oob_count": True,
+        "suppliers": _supplier_statuses(lang), "t": t, "oob_count": True,
     })
     triggers: dict[str, str] = {"login-toast": t["toast_login_saved"] if saved else t["toast_login_failed"]}
     if saved:
@@ -756,10 +810,10 @@ async def save_supplier_login(request: Request, sid: str):
 @app.post("/api/suppliers/{sid}/login/cancel", response_class=HTMLResponse)
 async def cancel_supplier_login(request: Request, sid: str):
     """Close an open manual login browser window without overwriting saved credentials."""
-    _, t = get_t(request)
+    lang, t = get_t(request)
     await _close_login_session(sid)
     return templates.TemplateResponse(request, "partials/suppliers_rail.html", {
-        "suppliers": _supplier_statuses(), "t": t, "oob_count": True,
+        "suppliers": _supplier_statuses(lang), "t": t, "oob_count": True,
     })
 
 
@@ -792,7 +846,7 @@ def clear_chat(request: Request):
 @app.post("/api/chat", response_class=HTMLResponse)
 async def chat(request: Request, message: str = Form(...), model: str = Form("")):
     """Forward a user prompt grounded in live MedStock DBs + active snapshot to local Ollama."""
-    _, t = get_t(request)
+    lang, t = get_t(request)
     q = message.strip()
     t0 = time.perf_counter()
     can_see_price = _is_owner(request)
@@ -800,7 +854,7 @@ async def chat(request: Request, message: str = Form(...), model: str = Form("")
         q,
         SNAPSHOT,
         model,
-        suppliers=_supplier_statuses(),
+        suppliers=_supplier_statuses(lang),
         chat_history=CHAT_HISTORY,
         can_see_price=can_see_price,
     )

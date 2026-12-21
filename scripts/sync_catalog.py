@@ -27,19 +27,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from playwright.async_api import async_playwright  # noqa: E402
 
 from medstock import catalog, collector, db  # noqa: E402
-from medstock.config import SUPPLIERS, supplier_id  # noqa: E402
+from medstock.config import supplier_name as _display_name  # noqa: E402
 from medstock.parsing import parse_listing  # noqa: E402
 from medstock.search_utils import dedup_key  # noqa: E402
 from medstock.suppliers import ADAPTERS  # noqa: E402
 
 LINE = "=" * 64
-
-
-def _display_name(sid: str) -> str:
-    for name in SUPPLIERS:
-        if supplier_id(name) == sid:
-            return name
-    return sid.replace("_", " ").title()
 
 
 def _print_status_table(results: list[collector.SupplierResult]) -> None:

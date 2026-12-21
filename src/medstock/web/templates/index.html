@@ -17,7 +17,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=IBM+Plex+Sans+Thai:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="/static/vendor/lenis.css">
 <link rel="stylesheet" href="/static/tailwind.css?v=2">
-<link rel="stylesheet" href="/static/style.css?v=12">
+<link rel="stylesheet" href="/static/style.css?v=19">
 <script src="https://unpkg.com/htmx.org@2.0.4"></script>
 <script src="https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"></script>
@@ -34,6 +34,9 @@
       @resize.window="handleResize()"
       x-data="{
         tab: sessionStorage.getItem('ui_tab') || 'search',
+        scrollPositions: { search: 0, stock: 0, chat: 0 },
+        hasSnapshot: {{ 'true' if snapshot.query else 'false' }},
+        unreadAiReply: false,
         isDesktop: window.innerWidth >= 1024,
         leftOpen: window.innerWidth >= 1024 ? sessionStorage.getItem('ui_left') !== '0' : false,
         suppliersOpen: false,
@@ -43,9 +46,16 @@
         liveOpt: false,
         showRawTraces: localStorage.getItem('ui_raw_traces') === '1',
         pendingApproval: false,
+        confirmClearHistory: false,
+        _clearHistTimer: null,
         cmdOpen: false,
         cmdQuery: '',
+        cmdScope: 'all',
         cmdActive: 0,
+        cmdRemote: [],
+        cmdLoading: false,
+        _cmdReqId: 0,
+        cmdKeyLabel: (/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')) ? '⌘K' : 'Ctrl K',
         searching: false,
         showSearchLoader: false,
         _loaderDelay: null,
@@ -79,13 +89,21 @@
         setTab(v) {
           this.closeMobileDrawers();
           if (this.tab === v) return;
+          if (window.MedStockScroll) {
+            this.scrollPositions[this.tab] = window.MedStockScroll.getScrollTop();
+          }
+          const jumpChatBottom = (v === 'chat') && (this.unreadAiReply || this.sendingChat);
+          if (v === 'chat') this.unreadAiReply = false;
           this.tab = v;
           sessionStorage.setItem('ui_tab', v);
           this.$nextTick(() => {
             if (window.MedStockScroll) {
-              if (v === 'chat' && this.hasChatTurns) window.MedStockScroll.toBottom(true);
-              else window.MedStockScroll.toTop(true);
               window.MedStockScroll.resize();
+              if (jumpChatBottom && this.hasChatTurns) {
+                window.MedStockScroll.toBottom(false);
+              } else {
+                window.MedStockScroll.scrollToY(this.scrollPositions[v] || 0, true);
+              }
             }
           });
         },
@@ -101,57 +119,106 @@
           localStorage.setItem('ui_raw_traces', this.showRawTraces ? '1' : '0');
         },
         openCmd() {
+          try {
+            const hEl = document.getElementById('cmd-history-data');
+            if (hEl) window.__CMD_HISTORY__ = JSON.parse(hEl.textContent || '[]');
+          } catch (_) {}
           this.cmdOpen = true;
           this.cmdQuery = '';
+          this.cmdScope = 'all';
           this.cmdActive = 0;
+          this.cmdRemote = [];
+          this.cmdLoading = false;
           this.$nextTick(() => {
             const el = document.getElementById('cmd-input');
             if (el) el.focus();
           });
         },
+        setCmdScope(sc) {
+          this.cmdScope = sc;
+          this.cmdActive = 0;
+        },
+        cycleCmdScope(dir = 1) {
+          const scopes = ['all', 'actions', 'stock', 'suppliers', 'recent'];
+          const i = scopes.indexOf(this.cmdScope);
+          this.cmdScope = scopes[(i + dir + scopes.length) % scopes.length];
+          this.cmdActive = 0;
+        },
+        moveCmd(delta) {
+          const len = this.cmdItems.length;
+          if (!len) { this.cmdActive = 0; return; }
+          this.cmdActive = (this.cmdActive + delta + len) % len;
+          this.$nextTick(() => {
+            const active = document.querySelector('#cmd-list .cmd-row.is-active');
+            if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
+          });
+        },
+        async fetchCmdSuggestions() {
+          const q = (this.cmdQuery || '').trim();
+          const reqId = (this._cmdReqId || 0) + 1;
+          this._cmdReqId = reqId;
+          this.cmdActive = 0;
+          if (q.length < 2) {
+            this.cmdRemote = [];
+            this.cmdLoading = false;
+            return;
+          }
+          this.cmdLoading = true;
+          try {
+            const res = await fetch(`/api/suggest?q=${encodeURIComponent(q)}`);
+            const data = await res.json();
+            if (this._cmdReqId !== reqId) return;
+            this.cmdRemote = data.items || [];
+          } catch (_) {
+            if (this._cmdReqId !== reqId) return;
+            this.cmdRemote = [];
+          }
+          if (this._cmdReqId === reqId) this.cmdLoading = false;
+        },
         get cmdItems() {
-          const q = this.cmdQuery.trim().toLowerCase();
-          const actions = [
-            { id: 'act-new', group: '{{ t.cmd_group_actions }}', label: '{{ t.cmd_action_new_search }}', meta: '/', type: 'action', run: () => this.resetSearch() },
-            { id: 'act-search', group: '{{ t.cmd_group_actions }}', label: '{{ t.cmd_action_tab_search }}', meta: 'View', type: 'action', run: () => this.setTab('search') },
-            { id: 'act-stock', group: '{{ t.cmd_group_actions }}', label: '{{ t.cmd_action_tab_stock }}', meta: 'View', type: 'action', run: () => this.setTab('stock') },
-            { id: 'act-chat', group: '{{ t.cmd_group_actions }}', label: '{{ t.cmd_action_tab_chat }}', meta: 'View', type: 'action', run: () => this.setTab('chat') },
-            { id: 'act-suppliers', group: '{{ t.cmd_group_actions }}', label: '{{ t.suppliers_modal_title }}', meta: '{{ ok_supplier_count }}/{{ total_supplier_count }}', type: 'action', run: () => { this.suppliersOpen = true; } },
-            { id: 'act-settings', group: '{{ t.cmd_group_actions }}', label: '{{ t.settings_title }}', meta: '', type: 'action', run: () => { this.settingsOpen = true; } },
-            { id: 'act-theme', group: '{{ t.cmd_group_actions }}', label: '{{ t.cmd_action_toggle_theme }}', meta: this.dark ? '{{ t.dark }}' : '{{ t.light }}', type: 'action', run: () => this.toggleTheme() },
-            { id: 'act-lang', group: '{{ t.cmd_group_actions }}', label: '{{ t.cmd_action_toggle_lang }}', meta: '{{ lang|upper }}', type: 'action', run: () => {
-              const btn = document.getElementById('{{ 'lang-btn-th' if lang == 'en' else 'lang-btn-en' }}');
-              if (btn) btn.click();
-            }},
-          ];
-          const recent = (window.__CMD_HISTORY__ || []).map((h, i) => ({
-            id: `hist-${i}`,
-            group: '{{ t.cmd_group_recent }}',
-            label: h.query,
-            meta: `${h.count} {{ t.items_suffix }} · ${h.timestamp}`,
-            type: 'history',
-            run: () => this.searchCorrected(h.query),
-          }));
-          const stock = (window.__CMD_STOCK__ || []).map((s, i) => ({
-            id: `stk-${i}`,
-            group: '{{ t.cmd_group_stock }}',
-            label: s.name,
-            meta: `${s.qty} ${s.unit}`,
-            status: s.status,
-            type: 'stock',
-            run: () => this.searchFromStock([s.name]),
-          }));
-          const all = [...actions, ...recent, ...stock];
-          const filtered = q
-            ? all.filter(x => `${x.label} ${x.meta || ''} ${x.group}`.toLowerCase().includes(q))
-            : [...actions, ...recent.slice(0, 4), ...stock.slice(0, 6)];
-          return filtered.slice(0, 14);
+          if (!window.MedStockCmd) return [];
+          return window.MedStockCmd.buildItems(this, window.__CMD_LABELS__ || {});
         },
         runCmd(item) {
           if (!item) return;
           this.cmdOpen = false;
           this.cmdQuery = '';
+          this.cmdRemote = [];
           item.run();
+        },
+        loadHistoryIndex(idx, query) {
+          this.fillSearch(query);
+          if (window.htmx) {
+            window.htmx.ajax('GET', `/api/history/${idx}`, { target: '#results', swap: 'innerHTML' });
+          }
+        },
+        addMedicineAndSearch(name) {
+          const clean = String(name || '').trim();
+          if (!clean) return;
+          this.setTab('search');
+          const existing = this.items.filter(i => (i.name || '').trim());
+          const hasDup = existing.some(i => i.name.trim().toLowerCase() === clean.toLowerCase());
+          this.items = hasDup
+            ? existing
+            : [...existing, { name: clean, suggestions: [], activeIdx: -1, open: false, _reqId: 0 }];
+          this.$nextTick(() => {
+            const form = document.getElementById('search-form');
+            if (form) form.requestSubmit();
+          });
+        },
+        askAiFromCmd(prompt) {
+          this.setTab('chat');
+          this.$nextTick(() => this.sendQuickPrompt(prompt));
+        },
+        checkSuppliersFromCmd() {
+          this.suppliersOpen = true;
+          if (window.htmx) {
+            window.htmx.ajax('POST', '/api/suppliers/check', { target: '#supplier-rail', swap: 'innerHTML' });
+          }
+        },
+        toggleLanguage() {
+          const btn = document.getElementById('{{ 'lang-btn-th' if lang == 'en' else 'lang-btn-en' }}');
+          if (btn) btn.click();
         },
         startSearchAnim() {
           this.searchOptsOpen = false;
@@ -176,7 +243,13 @@
           this.showSearchLoader = false;
           clearTimeout(this._loaderDelay);
           clearInterval(this._searchTimer);
-          if (ok) this.notify('{{ t.toast_search_done }}', 'success');
+          if (ok) {
+            this.hasSnapshot = true;
+            this.scrollPositions.search = 0;
+            this.notify('{{ t.toast_search_done }}', 'success');
+          } else {
+            this.notify('Search request failed — check server terminal for details.', 'error');
+          }
         },
         notify(msg, type = 'success') {
           if (!msg) return;
@@ -231,6 +304,50 @@
           item.suggestions = [];
           item.open = false;
           item.activeIdx = -1;
+          if (this.items.length === 1 && item.name.trim()) {
+            this.$nextTick(() => {
+              const form = document.getElementById('search-form');
+              if (form && !this.searching) form.requestSubmit();
+            });
+          }
+        },
+        runLiveRefresh() {
+          if (this.searching) return;
+          const form = document.getElementById('search-form');
+          if (!form) return;
+          const hadAny = this.items.some(i => (i.name || '').trim());
+          if (!hadAny) {
+            this.notify('{{ t.medicine_placeholder }}', 'info');
+            return;
+          }
+          const prevLive = this.liveOpt;
+          this.liveOpt = true;
+          this.$nextTick(() => {
+            form.requestSubmit();
+            setTimeout(() => { this.liveOpt = prevLive; }, 120);
+          });
+        },
+        askAboutCurrentTable() {
+          this.setTab('chat');
+          this.$nextTick(() => {
+            const inp = document.querySelector('#chat-form textarea[name=message]');
+            if (inp) inp.focus();
+          });
+        },
+        requestClearHistory() {
+          if (!this.confirmClearHistory) {
+            this.confirmClearHistory = true;
+            clearTimeout(this._clearHistTimer);
+            this._clearHistTimer = setTimeout(() => { this.confirmClearHistory = false; }, 3200);
+            return;
+          }
+          this.confirmClearHistory = false;
+          clearTimeout(this._clearHistTimer);
+          if (window.htmx) {
+            window.htmx.ajax('DELETE', '/api/history', { target: '#history-rail', swap: 'innerHTML' }).then(() => {
+              this.notify('{{ t.toast_history_cleared }}', 'info');
+            });
+          }
         },
         searchCorrected(name) {
           this.setTab('search');
@@ -271,12 +388,19 @@
           });
         },
         sendQuickPrompt(prompt) {
+          const text = String(prompt || '').trim();
+          if (!text || this.sendingChat || this.transcribingVoice) return;
           const f = document.getElementById('chat-form');
           const inp = f && f.querySelector('textarea[name=message]');
           if (!f || !inp) return;
-          inp.value = prompt;
+          inp.disabled = false;
+          inp.value = text;
           inp.dispatchEvent(new Event('input'));
-          f.requestSubmit();
+          if (typeof f.requestSubmit === 'function') {
+            f.requestSubmit();
+          } else if (window.htmx) {
+            window.htmx.trigger(f, 'submit');
+          }
         },
         approveRefresh() {
           this.pendingApproval = false;
@@ -313,8 +437,21 @@
             }
             return;
           }
+          if (e.ctrlKey && !e.metaKey && !e.altKey) {
+            if (e.key === '1') { e.preventDefault(); this.setTab('search'); return; }
+            if (e.key === '2') { e.preventDefault(); this.setTab('stock'); return; }
+            if (e.key === '3') { e.preventDefault(); this.setTab('chat'); return; }
+          }
           if (e.key === '/') {
             this.focusSearchShortcut(e);
+            return;
+          }
+          if (!e.metaKey && !e.ctrlKey && !e.altKey && !this.cmdOpen && !this.suppliersOpen && !this.settingsOpen) {
+            const tag = (e.target && e.target.tagName) || '';
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+            if (e.key === '1') { e.preventDefault(); this.setTab('search'); }
+            else if (e.key === '2') { e.preventDefault(); this.setTab('stock'); }
+            else if (e.key === '3') { e.preventDefault(); this.setTab('chat'); }
           }
         },
         handleEscape() {
@@ -452,11 +589,16 @@
         <button type="button" @click="setTab('chat')"
                 :aria-current="tab === 'chat' ? 'page' : false"
                 :class="tab === 'chat' ? 'bg-surface text-ink border-line card-surface font-medium' : 'border-transparent text-body hover:text-ink hover:bg-subtle/70'"
-                class="w-full h-9 px-2.5 rounded-[8px] border text-[13px] flex items-center gap-2.5 t-surface cursor-pointer">
-          <svg class="w-4 h-4 shrink-0" :class="tab === 'chat' ? 'text-accent' : 'text-muted'" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2z"/>
-          </svg>
-          <span class="truncate">{{ t.tab_assistant }}</span>
+                class="w-full h-9 px-2.5 rounded-[8px] border text-[13px] flex items-center justify-between gap-2 t-surface cursor-pointer">
+          <span class="flex items-center gap-2.5 min-w-0">
+            <svg class="w-4 h-4 shrink-0" :class="tab === 'chat' ? 'text-accent' : 'text-muted'" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2z"/>
+            </svg>
+            <span class="truncate">{{ t.tab_assistant }}</span>
+          </span>
+          <span x-show="sendingChat || unreadAiReply" x-cloak
+                :class="sendingChat ? 'animate-pulse' : ''"
+                class="view-switch-dot" aria-hidden="true"></span>
         </button>
       </nav>
 
@@ -465,12 +607,10 @@
         <div class="flex items-center justify-between mb-2 px-1">
           <span class="font-mono text-[10px] font-medium uppercase tracking-[0.06em] text-faint">{{ t.session_history }}</span>
           <button type="button"
-                  hx-delete="/api/history"
-                  hx-target="#history-rail"
-                  hx-swap="innerHTML"
-                  hx-on::after-request="Alpine.$data(document.getElementById('app-shell')).notify('{{ t.toast_history_cleared }}', 'info')"
-                  class="text-[11px] text-muted hover:text-danger t-surface cursor-pointer">
-            {{ t.clear_history }}
+                  @click="requestClearHistory()"
+                  :class="confirmClearHistory ? 'px-1.5 py-0.5 rounded-[5px] border border-danger/40 bg-danger/10 text-danger font-medium' : 'text-muted hover:text-danger'"
+                  class="text-[11px] t-surface cursor-pointer">
+            <span x-text="confirmClearHistory ? '{{ t.confirm_clear }}' : '{{ t.clear_history }}'">{{ t.clear_history }}</span>
           </button>
         </div>
         <div id="history-rail" class="space-y-1">
@@ -520,8 +660,8 @@
   <!-- Pane 2: Spacious Single-Focus Main Workspace -->
   <main class="flex-1 flex flex-col min-w-0 bg-canvas">
 
-    <!-- Calm Production Top Bar (52px) -->
-    <header class="h-[52px] shrink-0 border-b border-line/80 bg-canvas/95 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between gap-3 z-20">
+    <!-- Calm Production Top Bar (52px) with Instant Segmented View Switcher -->
+    <header class="h-[52px] shrink-0 border-b border-line/80 bg-canvas/95 backdrop-blur-md px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 z-20">
       <div class="flex items-center gap-2.5 min-w-0">
         <button type="button" @click="toggleLeft()"
                 x-show="!leftOpen || !isDesktop" x-cloak
@@ -532,13 +672,67 @@
           </svg>
         </button>
 
-        <h1 class="text-[15px] font-semibold tracking-[-0.015em] text-ink truncate"
+        <h1 class="sr-only"
             x-text="tab === 'stock' ? '{{ t.stock_title }}' : (tab === 'chat' ? '{{ t.assistant_title }}' : '{{ t.search_title }}')">
           {{ t.search_title }}
         </h1>
+
+        <!-- 1-Click Segmented Workspace Switcher (always reachable even when sidebar is collapsed) -->
+        <nav class="view-switcher" role="tablist" aria-label="Switch workspace view">
+          <button type="button" role="tab"
+                  @click="setTab('search')"
+                  :aria-selected="(tab === 'search').toString()"
+                  :class="tab === 'search' ? 'is-active' : ''"
+                  title="{{ t.tab_search }} (1)"
+                  class="view-switch-btn">
+            <span class="view-switch-icon" :class="tab === 'search' ? 'text-accent' : 'text-muted'" aria-hidden="true">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                <circle cx="7.25" cy="7.25" r="4.5"/>
+                <path d="M10.75 10.75L14 14"/>
+              </svg>
+            </span>
+            <span>{{ t.nav_compare_short }}</span>
+            <span x-show="hasSnapshot && tab !== 'search'" x-cloak class="view-switch-dot" aria-hidden="true"></span>
+          </button>
+
+          <button type="button" role="tab"
+                  @click="setTab('stock')"
+                  :aria-selected="(tab === 'stock').toString()"
+                  :class="tab === 'stock' ? 'is-active' : ''"
+                  title="{{ t.tab_stock }} (2)"
+                  class="view-switch-btn">
+            <span class="view-switch-icon" :class="tab === 'stock' ? 'text-accent' : 'text-muted'" aria-hidden="true">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2.5 5.2L8 2.5l5.5 2.7v5.6L8 13.5l-5.5-2.7V5.2Z"/>
+                <path d="M2.5 5.2L8 8l5.5-2.8M8 8v5.5"/>
+              </svg>
+            </span>
+            <span>{{ t.nav_stock_short }}</span>
+            {% if low_alert_count > 0 %}
+            <span class="view-switch-badge view-switch-badge-warn view-switch-badge-desktop">{{ low_alert_count }}</span>
+            {% endif %}
+          </button>
+
+          <button type="button" role="tab"
+                  @click="setTab('chat')"
+                  :aria-selected="(tab === 'chat').toString()"
+                  :class="tab === 'chat' ? 'is-active' : ''"
+                  title="{{ t.tab_assistant }} (3)"
+                  class="view-switch-btn">
+            <span class="view-switch-icon" :class="tab === 'chat' ? 'text-accent' : 'text-muted'" aria-hidden="true">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2z"/>
+              </svg>
+            </span>
+            <span>{{ t.nav_ai_short }}</span>
+            <span x-show="sendingChat || unreadAiReply" x-cloak
+                  :class="sendingChat ? 'animate-pulse' : ''"
+                  class="view-switch-dot" aria-hidden="true"></span>
+          </button>
+        </nav>
       </div>
 
-      <div class="flex items-center gap-2 shrink-0">
+      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
         <button type="button" @click="openCmd()"
                 aria-label="Open command palette"
                 class="h-8 px-2.5 rounded-[7px] border border-line bg-surface text-[12px] text-muted hover:text-ink hover:border-line-strong inline-flex items-center gap-1.5 t-surface cursor-pointer">
@@ -546,13 +740,13 @@
             <circle cx="7.25" cy="7.25" r="4.5"/>
             <path d="M10.75 10.75L14 14"/>
           </svg>
-          <span class="hidden sm:inline">{{ t.cmd_btn_label }}</span>
-          <kbd class="hidden sm:inline-flex items-center rounded-[4px] border border-line bg-canvas px-1 py-0.5 font-mono text-[10px] leading-none text-muted">⌘K</kbd>
+          <span class="cmp-btn-label">{{ t.cmd_btn_label }}</span>
+          <kbd class="cmp-btn-label rounded-[4px] border border-line bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted" x-text="cmdKeyLabel">⌘K</kbd>
         </button>
 
         <!-- Contextual Action: Search Tab -->
         <button x-show="tab === 'search'" type="button"
-                @click="resetSearch()"
+                @click="resetSearch(); hasSnapshot = false;"
                 hx-post="/api/session/new"
                 hx-target="#results"
                 hx-swap="innerHTML"
@@ -814,7 +1008,8 @@
                   {% endfor %}
                   {% if low_stock_names %}
                   <button type="button"
-                          @click="searchFromStock({{ low_stock_names[:5]|tojson }})"
+                          data-names="{{ low_stock_names[:5]|tojson|forceescape }}"
+                          @click="searchFromStock(JSON.parse($el.dataset.names || '[]'))"
                           class="h-7 px-3 rounded-full border border-warn/40 bg-warn/10 text-[12px] font-medium text-warn hover:bg-warn/15 t-surface cursor-pointer">
                     {{ t.compare_low_stock }} ({{ low_stock_names[:5]|length }})
                   </button>
@@ -842,17 +1037,9 @@
                  x-transition:enter-end="opacity-100 translate-y-0"
                  class="space-y-4">
 
-          <!-- Subtle Contextual Pill when a search comparison is loaded -->
-          <div id="assistant-context" class="{% if not snapshot.query %}hidden{% else %}flex{% endif %} items-center justify-between gap-3 rounded-[9px] border border-line bg-surface card-surface px-3.5 py-2 text-[12px]">
-            {% if snapshot.query %}
-              <div class="flex items-center gap-2 min-w-0">
-                <span class="h-1.5 w-1.5 rounded-full bg-accent shrink-0" aria-hidden="true"></span>
-                <span class="text-muted shrink-0">{{ t.reading_snapshot }}</span>
-                <span class="font-medium text-ink truncate">{{ snapshot.query }}</span>
-              </div>
-              <span class="font-mono text-[11px] text-muted shrink-0">{{ snapshot.rows|length }} {{ t.items_suffix }}</span>
-            {% endif %}
-          </div>
+          <!-- Sticky Context Bridge Bar: 1-Click Jump Back to Query Result Table -->
+          {% set oob = false %}
+          {% include "partials/assistant_context.html" %}
 
           <!-- Empty-Chat Hero with 2x2 Interactive Starter Cards -->
           <div x-show="!hasChatTurns && !sendingChat" class="py-6 sm:py-10 space-y-6 animate-enter">
@@ -914,17 +1101,19 @@
                 </div>
               </button>
 
-              <button type="button" @click="sendQuickPrompt($el.dataset.prompt)" data-prompt="{{ t.qp_line }}"
+              <button type="button" @click="sendQuickPrompt($el.dataset.prompt)" data-prompt="{{ t.qp_schedule }}"
                       class="group text-left rounded-[12px] border border-line bg-surface card-surface p-4 hover:border-accent/50 hover:bg-accent/5 t-surface cursor-pointer">
                 <div class="flex items-start gap-3">
                   <span class="mt-0.5 h-8 w-8 rounded-[8px] border border-line bg-canvas group-hover:border-accent/30 group-hover:text-accent text-muted flex items-center justify-center shrink-0 t-surface">
                     <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2z"/>
+                      <path d="M1.5 4h8v6.5h-8zM9.5 6h2.8l2.2 2.3v2.2h-5V6z"/>
+                      <circle cx="4.2" cy="11.8" r="1.2"/>
+                      <circle cx="12" cy="11.8" r="1.2"/>
                     </svg>
                   </span>
                   <div class="min-w-0">
-                    <div class="text-[13px] font-medium text-ink group-hover:text-accent t-surface">{{ t.qp_line }}</div>
-                    <div class="text-[12px] text-muted mt-0.5 leading-snug">{{ t.qp_line_desc }}</div>
+                    <div class="text-[13px] font-medium text-ink group-hover:text-accent t-surface">{{ t.qp_schedule }}</div>
+                    <div class="text-[12px] text-muted mt-0.5 leading-snug">{{ t.qp_schedule_desc }}</div>
                   </div>
                 </div>
               </button>
@@ -987,7 +1176,7 @@
       <div class="border-t border-line/70 bg-canvas/95 backdrop-blur-md px-4 sm:px-6 py-3">
         <!-- Follow-up Quick Prompts (shown once conversation has started) -->
         <div x-show="hasChatTurns" x-cloak class="max-w-[760px] mx-auto mb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap">
-          {% for qp in [t.qp_reorder, t.qp_compare, t.qp_expiry, t.qp_line] %}
+          {% for qp in [t.qp_reorder, t.qp_compare, t.qp_expiry, t.qp_schedule] %}
           <button type="button" :disabled="sendingChat"
                   @click="sendQuickPrompt($el.dataset.prompt)"
                   data-prompt="{{ qp }}"
@@ -1000,6 +1189,7 @@
         <!-- Clean Unified Prompt Composer (Model selector moved to Preferences) -->
         <form id="chat-form" hx-post="/api/chat" hx-target="#chat-log" hx-swap="beforeend"
               hx-on::before-request="
+                if (event.target !== this) return;
                 const inp = this.querySelector('textarea[name=message]');
                 const d = Alpine.$data(document.getElementById('app-shell'));
                 d.pendingMessage = inp.value.trim();
@@ -1010,7 +1200,19 @@
                 setTimeout(() => window.MedStockScroll && window.MedStockScroll.toBottom(), 20);
               "
               hx-on::after-request="
+                if (event.target !== this) return;
                 const d = Alpine.$data(document.getElementById('app-shell'));
+                if (!event.detail.successful) {
+                  const inp = this.querySelector('textarea[name=message]');
+                  if (inp && d.pendingMessage) {
+                    inp.value = d.pendingMessage;
+                    inp.dispatchEvent(new Event('input'));
+                  }
+                  d.notify('Assistant request failed — check that the local server is running.', 'error');
+                } else if (d.tab !== 'chat') {
+                  d.unreadAiReply = true;
+                  d.notify('{{ t.toast_ai_ready }}', 'info');
+                }
                 d.sendingChat = false;
                 d.pendingMessage = '';
               "
@@ -1252,7 +1454,7 @@
   </div>
 </div>
 
-<!-- ⌘K Command Palette Modal -->
+<!-- Ctrl+K / ⌘K Pharmacy Command Hub Modal -->
 <div x-show="cmdOpen" x-cloak
      role="dialog" aria-modal="true" aria-label="Command palette"
      @click="cmdOpen = false"
@@ -1262,7 +1464,7 @@
      x-transition:leave="transition ease-in duration-100"
      x-transition:leave-start="opacity-100"
      x-transition:leave-end="opacity-0"
-     class="fixed inset-0 z-[90] bg-black/50 backdrop-blur-[3px] flex items-start justify-center pt-[12vh] px-4">
+     class="cmd-overlay">
   <div @click.stop
        x-transition:enter="transition ease-[cubic-bezier(0.16,1,0.3,1)] duration-180"
        x-transition:enter-start="opacity-0 scale-95 -translate-y-2"
@@ -1270,40 +1472,105 @@
        x-transition:leave="transition ease-in duration-100"
        x-transition:leave-start="opacity-100 scale-100"
        x-transition:leave-end="opacity-0 scale-95"
-       class="w-full max-w-[540px] rounded-[14px] border border-line bg-surface card-surface shadow-[0_24px_64px_rgba(0,0,0,0.4)] overflow-hidden">
+       class="cmd-dialog">
     <div class="flex items-center gap-2.5 px-4 py-3 border-b border-line">
-      <svg class="w-4 h-4 text-accent shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+      <svg x-show="!cmdLoading" class="w-4 h-4 text-accent shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
         <circle cx="7.25" cy="7.25" r="4.5"/>
         <path d="M10.75 10.75L14 14"/>
       </svg>
-      <input id="cmd-input" type="text" x-model="cmdQuery" @input="cmdActive = 0"
-             @keydown.arrow-down.prevent="cmdActive = cmdItems.length ? (cmdActive + 1) % cmdItems.length : 0"
-             @keydown.arrow-up.prevent="cmdActive = cmdItems.length ? (cmdActive - 1 + cmdItems.length) % cmdItems.length : 0"
+      <svg x-show="cmdLoading" x-cloak class="w-4 h-4 text-accent shrink-0 animate-spin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+        <circle cx="8" cy="8" r="6" class="opacity-25"/>
+        <path d="M14 8a6 6 0 0 0-6-6"/>
+      </svg>
+      <input id="cmd-input" type="text" x-model="cmdQuery"
+             @input.debounce.110ms="fetchCmdSuggestions()"
+             @keydown.arrow-down.prevent="moveCmd(1)"
+             @keydown.arrow-up.prevent="moveCmd(-1)"
+             @keydown.tab.prevent="cycleCmdScope($event.shiftKey ? -1 : 1)"
              @keydown.enter.prevent="runCmd(cmdItems[cmdActive])"
              placeholder="{{ t.cmd_placeholder }}"
              class="composer-textarea flex-1 bg-transparent text-[14px] text-ink placeholder:text-faint">
+      <button type="button" x-show="cmdQuery" x-cloak @click="cmdQuery = ''; cmdRemote = []; cmdActive = 0"
+              aria-label="{{ t.clear_search_input }}"
+              class="h-6 w-6 rounded-[5px] text-muted hover:text-ink hover:bg-subtle flex items-center justify-center t-surface cursor-pointer">
+        <svg class="w-3 h-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M3 3l6 6M9 3l-6 6"/>
+        </svg>
+      </button>
       <kbd class="rounded-[4px] border border-line bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-muted">Esc</kbd>
     </div>
 
-    <div class="max-h-[340px] overflow-y-auto p-1.5" data-lenis-prevent>
+    <!-- Category Scope Filter Pills (Tab to cycle) -->
+    <div class="cmd-scope-bar no-scrollbar" role="tablist" aria-label="Command categories">
+      <button type="button" role="tab" @click="setCmdScope('all')" :aria-selected="(cmdScope === 'all').toString()" :class="cmdScope === 'all' ? 'is-active' : ''" class="cmd-scope-pill">{{ t.cmd_scope_all }}</button>
+      <button type="button" role="tab" @click="setCmdScope('actions')" :aria-selected="(cmdScope === 'actions').toString()" :class="cmdScope === 'actions' ? 'is-active' : ''" class="cmd-scope-pill">{{ t.cmd_scope_actions }}</button>
+      <button type="button" role="tab" @click="setCmdScope('stock')" :aria-selected="(cmdScope === 'stock').toString()" :class="cmdScope === 'stock' ? 'is-active' : ''" class="cmd-scope-pill">{{ t.cmd_scope_stock }}</button>
+      <button type="button" role="tab" @click="setCmdScope('suppliers')" :aria-selected="(cmdScope === 'suppliers').toString()" :class="cmdScope === 'suppliers' ? 'is-active' : ''" class="cmd-scope-pill">{{ t.cmd_scope_suppliers }}</button>
+      <button type="button" role="tab" @click="setCmdScope('recent')" :aria-selected="(cmdScope === 'recent').toString()" :class="cmdScope === 'recent' ? 'is-active' : ''" class="cmd-scope-pill">{{ t.cmd_scope_recent }}</button>
+    </div>
+
+    <div id="cmd-list" class="cmd-list" data-lenis-prevent>
       <template x-for="(item, i) in cmdItems" :key="item.id">
         <div>
           <div x-show="i === 0 || cmdItems[i - 1].group !== item.group"
-               class="px-2.5 pt-2 pb-1 font-mono text-[10px] font-medium uppercase tracking-[0.05em] text-faint"
+               class="cmd-group-label"
                x-text="item.group"></div>
           <button type="button"
+                  :data-cmd-active="cmdActive === i ? '1' : '0'"
                   @click="runCmd(item)"
                   @mouseenter="cmdActive = i"
-                  :class="cmdActive === i ? 'bg-accent/10 text-ink' : 'text-body hover:bg-subtle/60'"
-                  class="w-full px-2.5 py-2 rounded-[8px] flex items-center justify-between gap-3 text-left text-[13px] t-surface cursor-pointer">
-            <span class="flex items-center gap-2 min-w-0">
-              <span x-show="item.status"
-                    class="h-1.5 w-1.5 rounded-full shrink-0"
-                    :class="item.status === 'out' ? 'bg-danger' : (item.status === 'low' ? 'bg-warn' : 'bg-success')"
-                    aria-hidden="true"></span>
-              <span class="truncate font-medium" :class="cmdActive === i ? 'text-ink' : 'text-ink/90'" x-text="item.label"></span>
+                  :class="cmdActive === i ? 'is-active' : ''"
+                  class="cmd-row">
+            <span class="flex items-center gap-2.5 min-w-0 flex-1">
+              <span class="cmd-row-icon" aria-hidden="true">
+                <template x-if="item.icon === 'search'">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7.25" cy="7.25" r="4.5"/><path d="M10.75 10.75L14 14"/></svg>
+                </template>
+                <template x-if="item.icon === 'ai'">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2z"/></svg>
+                </template>
+                <template x-if="item.icon === 'pill'">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.7 2.8a3.2 3.2 0 0 1 4.5 4.5l-5.9 5.9a3.2 3.2 0 0 1-4.5-4.5l5.9-5.9Z"/><path d="M6.4 6.1l4.5 4.5"/></svg>
+                </template>
+                <template x-if="item.icon === 'stock'">
+                  <span class="h-2 w-2 rounded-full" :class="item.status === 'out' ? 'bg-danger' : (item.status === 'low' ? 'bg-warn' : 'bg-success')"></span>
+                </template>
+                <template x-if="item.icon === 'external'">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5H4a1.5 1.5 0 0 0-1.5 1.5v7A1.5 1.5 0 0 0 4 13.5h7a1.5 1.5 0 0 0 1.5-1.5V9.5"/><path d="M9.5 2.5h4v4M8 8l5.5-5.5"/></svg>
+                </template>
+                <template x-if="item.icon === 'history'">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.2"/></svg>
+                </template>
+                <template x-if="item.icon === 'bolt'">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2L3.5 9h4.5l-1 5L12.5 7H8l1-5z"/></svg>
+                </template>
+                <template x-if="item.icon === 'refresh'">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v3h-3"/></svg>
+                </template>
+                <template x-if="item.icon === 'plus'">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M7 2.5v9M2.5 7h9"/></svg>
+                </template>
+                <template x-if="item.icon === 'suppliers'">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5h11M3.5 6.5V13h9V6.5M2 6.5l1.5-3.5h9L14 6.5"/></svg>
+                </template>
+                <template x-if="item.icon === 'box'">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.2L8 2.5l5.5 2.7v5.6L8 13.5l-5.5-2.7V5.2Z"/><path d="M2.5 5.2L8 8l5.5-2.8M8 8v5.5"/></svg>
+                </template>
+                <template x-if="item.icon === 'settings' || item.icon === 'theme' || item.icon === 'lang'">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.2M8 12.6v1.2M2.2 8h1.2M12.6 8h1.2"/></svg>
+                </template>
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block text-[13px] font-medium truncate" :class="cmdActive === i ? 'text-ink' : 'text-ink/90'" x-text="item.label"></span>
+                <span x-show="item.subtitle" class="block text-[11px] text-muted truncate" x-text="item.subtitle"></span>
+              </span>
             </span>
-            <span class="shrink-0 font-mono text-[11px] text-muted" x-text="item.meta"></span>
+            <span class="cmd-row-meta">
+              <span x-show="item.meta"
+                    class="cmd-tag"
+                    :class="item.metaTone === 'accent' ? 'cmd-tag-accent' : (item.metaTone === 'success' ? 'cmd-tag-success' : (item.metaTone === 'warn' ? 'cmd-tag-warn' : (item.metaTone === 'danger' ? 'cmd-tag-danger' : '')))"
+                    x-text="item.meta"></span>
+            </span>
           </button>
         </div>
       </template>
@@ -1317,6 +1584,7 @@
       <div class="flex items-center gap-3">
         <span class="inline-flex items-center gap-1"><kbd class="px-1 rounded border border-line bg-surface font-mono text-[10px]">↑↓</kbd> {{ t.cmd_hint_nav }}</span>
         <span class="inline-flex items-center gap-1"><kbd class="px-1 rounded border border-line bg-surface font-mono text-[10px]">↵</kbd> {{ t.cmd_hint_select }}</span>
+        <span class="hidden sm:inline-flex items-center gap-1"><kbd class="px-1 rounded border border-line bg-surface font-mono text-[10px]">Tab</kbd> {{ t.cmd_hint_tab }}</span>
       </div>
       <span class="inline-flex items-center gap-1"><kbd class="px-1 rounded border border-line bg-surface font-mono text-[10px]">Esc</kbd> {{ t.cmd_hint_close }}</span>
     </div>
@@ -1345,12 +1613,52 @@
   window.__INITIAL_ITEMS__ = {{ (snapshot.query.split(', ') if snapshot.query else [])|map('trim')|select|list|tojson }}.map(name => ({ name, suggestions: [], activeIdx: -1, open: false, _reqId: 0 }));
 </script>
 <script id="cmd-history-data" type="application/json">{% set hist_min = [] %}{% for h in history %}{% set _ = hist_min.append({'query': h.query, 'count': h.count, 'timestamp': h.timestamp}) %}{% endfor %}{{ hist_min|tojson }}</script>
-<script id="cmd-stock-data" type="application/json">{% set stk_min = [] %}{% for s in stock_items[:60] %}{% set _ = stk_min.append({'name': s.name, 'qty': s.qty, 'unit': s.unit, 'status': s.status}) %}{% endfor %}{{ stk_min|tojson }}</script>
+<script id="cmd-stock-data" type="application/json">{% set stk_min = [] %}{% for s in stock_items %}{% set _ = stk_min.append({'sku': s.sku, 'name': s.name, 'qty': s.qty, 'unit': s.unit, 'need': s.need, 'status': s.status, 'flagged': s.flagged}) %}{% endfor %}{{ stk_min|tojson }}</script>
+<script id="cmd-suppliers-data" type="application/json">{% set sup_min = [] %}{% for s in suppliers %}{% set _ = sup_min.append({'id': s.id, 'name': s.name, 'url': s.url, 'state': s.state, 'order_before': s.order_before, 'arrived': s.arrived, 'cutoff_state': s.cutoff_state, 'cutoff_label': s.cutoff_label}) %}{% endfor %}{{ sup_min|tojson }}</script>
+<script id="cmd-labels-data" type="application/json">{{ {
+  'groupDirect': t.cmd_group_direct,
+  'groupCatalog': t.cmd_group_catalog,
+  'groupActions': t.cmd_group_actions,
+  'groupStock': t.cmd_group_stock,
+  'groupSuppliers': t.cmd_group_suppliers,
+  'groupRecent': t.cmd_group_recent,
+  'groupNav': t.cmd_group_nav,
+  'searchFor': t.cmd_search_for,
+  'addBatch': t.cmd_add_batch,
+  'askAiFor': t.cmd_ask_ai_for,
+  'tabSearch': t.tab_search,
+  'tabAssistant': t.tab_assistant,
+  'tagCatalog': t.tag_catalog,
+  'tagHerbal': t.tag_herbal,
+  'tagTmt': t.tag_tmt,
+  'compareLowStock': t.compare_low_stock,
+  'actionLiveRefresh': t.cmd_action_live_refresh,
+  'actionCheckSuppliers': t.cmd_action_check_suppliers,
+  'actionAiReorder': t.cmd_action_ai_reorder,
+  'actionAiCompare': t.cmd_action_ai_compare,
+  'actionNewSearch': t.cmd_action_new_search,
+  'actionTabSearch': t.cmd_action_tab_search,
+  'actionTabStock': t.cmd_action_tab_stock,
+  'actionTabChat': t.cmd_action_tab_chat,
+  'actionToggleTheme': t.cmd_action_toggle_theme,
+  'actionToggleLang': t.cmd_action_toggle_lang,
+  'suppliersTitle': t.suppliers_modal_title,
+  'settingsTitle': t.settings_title,
+  'supplierRatio': (ok_supplier_count|string) ~ '/' ~ (total_supplier_count|string),
+  'qpReorder': t.qp_reorder,
+  'qpCompare': t.qp_compare,
+  'itemsSuffix': t.items_suffix,
+  'dark': t.dark,
+  'light': t.light,
+  'langUpper': lang|upper,
+}|tojson }}</script>
 <script>
   try { window.__CMD_HISTORY__ = JSON.parse(document.getElementById('cmd-history-data').textContent || '[]'); } catch (_) { window.__CMD_HISTORY__ = []; }
   try { window.__CMD_STOCK__ = JSON.parse(document.getElementById('cmd-stock-data').textContent || '[]'); } catch (_) { window.__CMD_STOCK__ = []; }
+  try { window.__CMD_SUPPLIERS__ = JSON.parse(document.getElementById('cmd-suppliers-data').textContent || '[]'); } catch (_) { window.__CMD_SUPPLIERS__ = []; }
+  try { window.__CMD_LABELS__ = JSON.parse(document.getElementById('cmd-labels-data').textContent || '{}'); } catch (_) { window.__CMD_LABELS__ = {}; }
 </script>
 <script src="/static/vendor/lenis.min.js"></script>
-<script src="/static/app.js?v=4"></script>
+<script src="/static/app.js?v=7"></script>
 </body>
 </html>

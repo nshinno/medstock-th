@@ -21,7 +21,7 @@ A local-first, read-only medicine stock, price comparison, and grounded AI advis
 - **Deterministic Tiered Fallback & LASA Safety:** Steps through exact query → size/form stripped → core stem, discarding default-catalog noise and separating distinct strengths or LASA formulations (e.g., `BETNOVATE` ≠ `BETNOVATE-N`) under a verification divider.
 - **Pharmacy Stock & Reorder Management:** Dedicated **Stock** tab backed by Supabase (`pharmacy_stock`), supporting `.xlsx` import, status pills (`Out`, `Low`, `Flagged`), zero-jump inline quantity/flag updates, column sorting, and 1-click or multi-select batch comparison.
 - **Official THIS (TMT + TTMT) Autocomplete:** Indexes 29,498 official modern and Thai herbal drug terms into local SQLite FTS5 (`1–15 ms`) and Supabase `pg_trgm`, blended with personal stock lists and clickable *"Did you mean"* recovery chips.
-- **Grounded Local Pharmacy AI + Thai Voice:** Deterministic Python pre-computation (`agent.py`) feeds verified stock, price, expiry, and THIS TMT facts into local **Ollama** (`temperature: 0.15`, multi-turn memory, `Verified from:` chips), paired with local **Paxa PoopeyASR (50M int8)** voice commands with domain vocabulary boosting.
+- **Grounded Local Pharmacy AI + Thai Voice:** Deterministic Python pre-computation (`agent.py`) feeds verified stock, price, supplier cutoff, expiry, and THIS TMT facts into local **Ollama** (`temperature: 0.2`, multi-turn memory, `Sources:` chips), paired with local **Paxa PoopeyASR (50M int8)** voice commands with domain vocabulary boosting.
 - **Role-Based Access & Read-Only Guardrails:** Signed `HttpOnly` cookie auth (`Owner` vs. `Staff` with server-side wholesale price redaction) and network-level Playwright route interception blocking `/cart`, `/order`, `/checkout`, `/buy`, and non-allowlisted `POST` requests.
 
 ---
@@ -64,7 +64,7 @@ ollama pull scb10x/typhoon2.5-qwen3-4b   # Recommended for Thai (SCB 10X Typhoon
 # 3. Capture manual supplier logins (stored privately in .auth/)
 python scripts/login_setup.py
 
-# 4. Launch the local Web UI
+# 4. Launch the local Web UI (or run `pytest` to verify core tests)
 fastapi dev src/medstock/web/app.py
 ```
 

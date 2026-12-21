@@ -1,12 +1,12 @@
 {# Clean production Pharmacy AI reply with collapsible Sources pill, 1-click Copy, and optional technical details. #}
-<div class="space-y-2.5 animate-enter" x-data="{ copied: false, showSources: false }">
+<div class="space-y-2.5 animate-enter min-w-0" x-data="{ copied: false, showSources: false }">
   <div class="flex justify-end">
-    <div class="max-w-[85%] rounded-[14px] bg-ink text-on-primary px-4 py-2.5 text-[14px] whitespace-pre-wrap">{{ question }}</div>
+    <div class="max-w-[85%] rounded-[14px] bg-ink text-on-primary px-4 py-2.5 text-[14px] whitespace-pre-wrap break-words">{{ question }}</div>
   </div>
 
-  <div class="group relative rounded-[14px] border border-line bg-surface card-surface p-4 sm:p-5 t-surface">
+  <div class="group relative min-w-0 max-w-full overflow-hidden rounded-[14px] border border-line bg-surface card-surface p-4 sm:p-5 t-surface">
     <div x-ref="answerBody"
-         class="md-prose text-[14px] leading-[1.65] text-ink whitespace-pre-wrap"
+         class="md-prose min-w-0 max-w-full text-[14px] leading-[1.65] text-ink whitespace-pre-wrap"
          data-markdown x-init="window.renderMarkdown && window.renderMarkdown($el)">{{ answer }}</div>
 
     <div class="mt-3.5 pt-2.5 border-t border-line/70 flex flex-wrap items-center justify-between gap-2">

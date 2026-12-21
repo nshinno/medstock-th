@@ -16,12 +16,9 @@
   {% include "partials/history.html" %}
 </div>
 
-<!-- Out-of-band update: Assistant Contextual Pill -->
-<div id="assistant-context" hx-swap-oob="true" class="flex items-center justify-between gap-3 rounded-[9px] border border-line bg-surface card-surface px-3.5 py-2 text-[12px]">
-  <div class="flex items-center gap-2 min-w-0">
-    <span class="h-1.5 w-1.5 rounded-full bg-accent shrink-0" aria-hidden="true"></span>
-    <span class="text-muted shrink-0">{{ t.reading_snapshot }}</span>
-    <span class="font-medium text-ink truncate">{{ snapshot.query }}</span>
-  </div>
-  <span class="font-mono text-[11px] text-muted shrink-0">{{ snapshot.rows|length }} {{ t.items_suffix }}</span>
-</div>
+<!-- Out-of-band update: Sticky Context Bridge Bar in Pharmacy AI -->
+{% set oob = true %}
+{% include "partials/assistant_context.html" %}
+
+<!-- Out-of-band update: Live Ctrl+K Recent Searches Index -->
+<script id="cmd-history-data" hx-swap-oob="true" type="application/json">{% set hist_min = [] %}{% for h in history %}{% set _ = hist_min.append({'query': h.query, 'count': h.count, 'timestamp': h.timestamp}) %}{% endfor %}{{ hist_min|tojson }}</script>

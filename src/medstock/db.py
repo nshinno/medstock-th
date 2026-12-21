@@ -10,15 +10,19 @@ from datetime import datetime
 import hashlib
 import hmac
 import secrets
+import threading
 from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
 
-from medstock.config import DATABASE_URL
+from medstock.config import DATABASE_URL, supplier_name as _supplier_name
 from medstock.search_utils import build_search_tiers, classify_match, dedup_key, is_relevant
 
 _SHARED_CONN: psycopg.Connection | None = None
+_CONN_LOCK = threading.RLock()
+_SCHEMA_INITIALIZED = False
+_USERS_INITIALIZED = False
 
 SCHEMA_SQL = """
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
@@ -41,10 +45,12 @@ CREATE TABLE IF NOT EXISTS supplier_listings (
     lot           TEXT NOT NULL DEFAULT '',
     promo         TEXT NOT NULL DEFAULT '-',
     image_url     TEXT NOT NULL DEFAULT '',
+    product_url   TEXT NOT NULL DEFAULT '',
     synced_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE supplier_listings ADD COLUMN IF NOT EXISTS image_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE supplier_listings ADD COLUMN IF NOT EXISTS product_url TEXT NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS idx_listings_supplier ON supplier_listings (supplier_id);
 CREATE INDEX IF NOT EXISTS idx_listings_query    ON supplier_listings (LOWER(query_term));
@@ -117,37 +123,55 @@ def is_configured() -> bool:
     return bool(DATABASE_URL)
 
 
+def _open_conn() -> psycopg.Connection:
+    return psycopg.connect(
+        DATABASE_URL,
+        row_factory=dict_row,
+        connect_timeout=5,
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=3,
+        options="-c statement_timeout=15000",
+    )
+
+
 @contextmanager
 def _connect():
-    """Reuse a persistent PostgreSQL connection to avoid repeated TLS handshakes (~1s each)."""
+    """Thread-safely reuse a persistent PostgreSQL connection with keepalive & timeout guards."""
     global _SHARED_CONN
     if not DATABASE_URL:
         raise RuntimeError("DATABASE_URL is not configured.")
-    if _SHARED_CONN is None or _SHARED_CONN.closed:
-        _SHARED_CONN = psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=5)
-    try:
-        yield _SHARED_CONN
-    except psycopg.OperationalError:
+    with _CONN_LOCK:
+        if _SHARED_CONN is None or _SHARED_CONN.closed or _SHARED_CONN.broken:
+            _SHARED_CONN = _open_conn()
         try:
-            _SHARED_CONN.close()
+            yield _SHARED_CONN
+        except psycopg.OperationalError:
+            try:
+                _SHARED_CONN.close()
+            except Exception:
+                pass
+            _SHARED_CONN = None
+            raise
         except Exception:
-            pass
-        _SHARED_CONN = psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=5)
-        yield _SHARED_CONN
-    except Exception:
-        try:
-            _SHARED_CONN.rollback()
-        except Exception:
-            pass
-        raise
+            try:
+                _SHARED_CONN.rollback()
+            except Exception:
+                pass
+            raise
 
 
-def init_schema() -> None:
-    """Idempotently create tables and indexes in PostgreSQL."""
+def init_schema(force: bool = False) -> None:
+    """Idempotently create tables and indexes in PostgreSQL (runs once per process unless forced)."""
+    global _SCHEMA_INITIALIZED
+    if _SCHEMA_INITIALIZED and not force:
+        return
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(SCHEMA_SQL)
         conn.commit()
+    _SCHEMA_INITIALIZED = True
 
 
 def replace_supplier_listings(
@@ -164,12 +188,12 @@ def replace_supplier_listings(
                     """
                     INSERT INTO supplier_listings (
                         supplier_id, supplier_name, query_term, raw_item, raw_text,
-                        generic, brand, stock, price, price_num, unit,
-                        expiry, expiry_key, lot, promo, image_url, synced_at
+                        generic, stock, price, price_num, unit,
+                        expiry, expiry_key, lot, promo, image_url, product_url, synced_at
                     ) VALUES (
                         %(supplier_id)s, %(supplier_name)s, %(query_term)s, %(raw_item)s, %(raw_text)s,
-                        %(generic)s, %(brand)s, %(stock)s, %(price)s, %(price_num)s, %(unit)s,
-                        %(expiry)s, %(expiry_key)s, %(lot)s, %(promo)s, %(image_url)s, NOW()
+                        %(generic)s, %(stock)s, %(price)s, %(price_num)s, %(unit)s,
+                        %(expiry)s, %(expiry_key)s, %(lot)s, %(promo)s, %(image_url)s, %(product_url)s, NOW()
                     )
                     """,
                     [
@@ -180,7 +204,6 @@ def replace_supplier_listings(
                             "raw_item": r.get("raw_item", ""),
                             "raw_text": r.get("raw_text", ""),
                             "generic": r.get("generic", ""),
-                            "brand": r.get("brand", ""),
                             "stock": r.get("stock", "Unknown"),
                             "price": r.get("price", "-"),
                             "price_num": r.get("price_num"),
@@ -190,6 +213,7 @@ def replace_supplier_listings(
                             "lot": r.get("lot", ""),
                             "promo": r.get("promo", "-"),
                             "image_url": r.get("image_url", ""),
+                            "product_url": r.get("product_url", ""),
                         }
                         for r in rows
                     ],
@@ -255,12 +279,12 @@ def upsert_live_results(
                 """
                 INSERT INTO supplier_listings (
                     supplier_id, supplier_name, query_term, raw_item, raw_text,
-                    generic, brand, stock, price, price_num, unit,
-                    expiry, expiry_key, lot, promo, image_url, synced_at
+                    generic, stock, price, price_num, unit,
+                    expiry, expiry_key, lot, promo, image_url, product_url, synced_at
                 ) VALUES (
                     %(supplier_id)s, %(supplier_name)s, %(query_term)s, %(raw_item)s, %(raw_text)s,
-                    %(generic)s, %(brand)s, %(stock)s, %(price)s, %(price_num)s, %(unit)s,
-                    %(expiry)s, %(expiry_key)s, %(lot)s, %(promo)s, %(image_url)s, NOW()
+                    %(generic)s, %(stock)s, %(price)s, %(price_num)s, %(unit)s,
+                    %(expiry)s, %(expiry_key)s, %(lot)s, %(promo)s, %(image_url)s, %(product_url)s, NOW()
                 )
                 """,
                 [
@@ -271,7 +295,6 @@ def upsert_live_results(
                         "raw_item": r.get("raw_item", ""),
                         "raw_text": r.get("raw_text", ""),
                         "generic": r.get("generic", ""),
-                        "brand": r.get("brand", ""),
                         "stock": r.get("stock", "Unknown"),
                         "price": r.get("price", "-"),
                         "price_num": r.get("price_num"),
@@ -281,6 +304,7 @@ def upsert_live_results(
                         "lot": r.get("lot", ""),
                         "promo": r.get("promo", "-"),
                         "image_url": r.get("image_url", ""),
+                        "product_url": r.get("product_url", ""),
                     }
                     for r in rows
                 ],
@@ -352,12 +376,11 @@ def search_cached(
             latest_ts = r["synced_at"]
         rows.append({
             "medicine": medicine_name,
-            "supplier": r["supplier_name"],
+            "supplier": _supplier_name(r["supplier_id"]) if r.get("supplier_id") else r["supplier_name"],
             "matched_query": r["query_term"] or core,
             "match_type": classify_match(medicine_name, r["raw_item"], r["raw_text"]),
             "raw_item": r["raw_item"],
             "generic": r["generic"],
-            "brand": r["brand"],
             "stock": r["stock"],
             "price": r["price"],
             "price_num": r["price_num"],
@@ -369,6 +392,8 @@ def search_cached(
             "eta": "-",
             "raw_text": r["raw_text"],
             "image_url": r.get("image_url", ""),
+            "product_url": r.get("product_url", ""),
+            "synced_at": _fmt_ts(r.get("synced_at")) or "",
             "source": "db",
         })
 
@@ -397,11 +422,19 @@ def search_cached(
 
 
 def _row_to_history(r: dict[str, Any]) -> dict[str, Any]:
+    raw_ts = (r.get("timestamp") or "").strip()
+    created = r.get("created_at")
+    # Upgrade legacy HH:MM:SS timestamps to "dd/mm HH:MM" using created_at when available.
+    if created and ("/" not in raw_ts):
+        try:
+            raw_ts = created.astimezone().strftime("%d/%m %H:%M")
+        except Exception:
+            pass
     return {
         "id": r["id"],
         "query": r["query"],
         "count": r["item_count"],
-        "timestamp": r["timestamp"],
+        "timestamp": raw_ts,
         "duration_ms": r["duration_ms"],
         "groups": r["groups_json"] or [],
         "warnings": r["warnings_json"] or [],
@@ -659,11 +692,15 @@ def _verify_password(password: str, stored: str) -> bool:
 
 
 def ensure_default_users(owner_pw: str = "owner1234", staff_pw: str = "staff1234") -> None:
-    """Seed initial Owner and Staff accounts if ``app_users`` is empty."""
+    """Seed initial Owner and Staff accounts if ``app_users`` is empty (checked once per process)."""
+    global _USERS_INITIALIZED
+    if _USERS_INITIALIZED:
+        return
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS n FROM app_users")
             if cur.fetchone()["n"] > 0:
+                _USERS_INITIALIZED = True
                 return
             cur.executemany(
                 """
@@ -677,6 +714,7 @@ def ensure_default_users(owner_pw: str = "owner1234", staff_pw: str = "staff1234
                 ],
             )
         conn.commit()
+    _USERS_INITIALIZED = True
 
 
 def authenticate_user(username: str, password: str) -> dict[str, Any] | None:

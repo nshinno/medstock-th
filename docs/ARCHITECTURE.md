@@ -32,13 +32,13 @@ flowchart LR
 
 MedStock-TH avoids a separate JavaScript build pipeline by pairing **FastAPI + Jinja2** on the server with **HTMX + Alpine.js** in the browser:
 
-- **HTMX (HTML-over-the-wire):** Forms and buttons post to FastAPI endpoints that return rendered Jinja2 HTML partials. Responses use `hx-swap-oob="true"` to synchronize multiple regions in a single round-trip (e.g., updating `#results`, `#history-list`, `#supplier-rail`, `#snapshot-card`, and `#assistant-context` together after a search).
+- **HTMX (HTML-over-the-wire):** Forms and buttons post to FastAPI endpoints that return rendered Jinja2 HTML partials. Responses use `hx-swap-oob="true"` to synchronize multiple regions in a single round-trip (e.g., updating `#results`, `#history-rail`, `#supplier-rail`, `#supplier-count`, and `#assistant-context` together after a search).
 - **Alpine.js (Client-Side Interactivity):** Manages zero-latency UI state inside the browser — medicine tabs, multi-column sorting, supplier checkbox filtering, Light/Dark theme persistence, and autocomplete dropdown navigation.
 - **Markdown Rendering:** Local Ollama replies are rendered client-side with `marked` and sanitized with `DOMPurify` before display.
 
 | Endpoint | Transport | Purpose |
 |---|---|---|
-| `GET /` · `GET /login` | Full HTML | Renders the main 3-pane workspace shell (`index.html`) or sign-in screen (`login.html`) |
+| `GET /` · `GET /login` | Full HTML | Renders the main workspace shell (`index.html`) or sign-in screen (`login.html`) |
 | `POST /api/auth/login` · `/api/auth/logout` | JSON / Redirect | Authenticates Owner/Staff against `app_users` and manages signed `HttpOnly` cookies |
 | `POST /api/search` | HTMX HTML + OOB | Queries Supabase cache (or live Playwright fallback) and updates results, history, supplier status, and summary |
 | `GET /api/suggest` | JSON (`fetch`) | Blends personal stock sheet with local SQLite FTS5 / Supabase `this_medicine_terminology` (`pg_trgm`) |
@@ -116,5 +116,9 @@ src/medstock/
     app.py                  FastAPI routes (search, stock, auth, suppliers, voice, chat, history)
     i18n.py                 English / Thai UI strings, unit & dosage-form localization
     templates/              Jinja2 + HTMX + Alpine.js + Tailwind templates (index, login, partials)
-    static/                 Theme CSS, vendored Lenis smooth scroll, Markdown & WAV recorder JS
+    static/                 Theme CSS, offline Tailwind build, Lenis scroll, Markdown & WAV recorder JS
+tests/
+  test_core.py              Zero-network pytest suite (parsing, LASA, cutoffs, agent, i18n, FastAPI)
+pyproject.toml              Package metadata, pytest src/ config & FastAPI CLI entrypoint
+.env.example                Documented environment variable template
 ```

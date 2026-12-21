@@ -72,12 +72,12 @@ flowchart TD
 
     LIVE --> TIER["Tiered Fallback per Supplier<br/>Tier 1: Exact -> Tier 2: No size/form -> Tier 3: Core stem"]
     TIER --> REL["is_relevant()<br/>Drop unrelated default-catalog rows"]
-    REL --> PARSE["parse_listing()<br/>Price (฿), Stock, Unit, Brand, Dosage Form, Expiry, Lot"]
+    REL --> PARSE["parse_listing()<br/>Price (฿), Price Tiers, Stock, Unit, Dosage Form, Expiry, Lot, Image"]
     PARSE --> DEDUP["dedup_key() + classify_match()<br/>Tag exact_match vs variant_match"]
     DEDUP --> CACHE["db.upsert_live_results()<br/>Cache fresh hits to Supabase"]
     CACHE --> LOCALIZE
 
-    LOCALIZE["_localize_groups()<br/>clean_display_title() · localize_unit() · localize_form()"] --> FILTER{"Extended search = OFF?"}
+    LOCALIZE["_localize_groups()<br/>localize_unit() · localize_form() · supplier_schedule()"] --> FILTER{"Extended search = OFF?"}
     FILTER -- Yes --> PERSUP["Per-supplier filter:<br/>Hide variants only if that supplier has exact hits"]
     FILTER -- No --> SAVE
     PERSUP --> SAVE["Save snapshot + append to search_history"]
@@ -148,14 +148,14 @@ flowchart LR
 
 | File | Role & Key Functions |
 |---|---|
-| `src/medstock/config.py` | Central paths (`ROOT`, `AUTH_DIR`, `DATA_DIR`, `CATALOG_DIR`, `REFERENCE_DIR`, `CACHE_DIR`), zero-dependency `.env` loader (`DATABASE_URL`), Ollama settings, `SUPPLIERS` registry, `supplier_id()`, `login_file()`. |
-| `src/medstock/db.py` | Persistent auto-reconnecting PostgreSQL (`psycopg 3`) client for Supabase. Manages schema creation (`init_schema()`), atomic per-supplier listing swaps (`replace_supplier_listings()`), stale clearing (`clear_supplier_on_failure()`), instant cached search (`search_cached()`), search history CRUD, and `pg_trgm` THIS terminology search. |
-| `src/medstock/collector.py` | Headless async Playwright runner. Registers `_safety_blocker` on every context (blocks `/cart`, `/order`, `/checkout`, `/buy` and non-allowlisted non-`GET` requests). Exposes `search_all()`, `preflight_check()`, and `sync_supplier_batch()` with human delay jitter. |
-| `src/medstock/search_utils.py` | Pure-Python deterministic search logic: `build_search_tiers()` (3-tier fallback), `is_relevant()` (drops default-catalog noise), `dedup_key()` (composite dedup), and `classify_match()` (`exact_match` vs `variant_match` with strict formulation safety). |
-| `src/medstock/parsing.py` | Bilingual regex parser (`parse_listing()`) extracting `price` (`฿` suffix), `price_num`, `stock`, `unit`, `expiry`, `expiry_key`, `lot`, `generic`, `brand`, `dosage_form`, `promo`, and `raw_text`. Also provides `extract_dosage_form()`, `extract_brand_fallback()`, and display-only `clean_display_title()`. |
-| `src/medstock/catalog.py` | Fast autocomplete engine (`suggest_rich()`, `did_you_mean()`) and Excel stock sheet parser (`parse_stock_sheet_bytes()`, `load_stock_records()`). Blends `data/catalog/StockBal_MinMax.xlsx` with local SQLite FTS5 (`tmt_index.db`) or Supabase `this_medicine_terminology`. |
-| `src/medstock/agent.py` | Deterministic grounding engine (`build_grounded_context()`). Pre-computes exact lowest in-stock prices, short-expiry alerts, live `pharmacy_stock` Out/Low/Flagged counts, and official THIS TMT references before invoking Ollama — preventing arithmetic and clinical hallucination. |
-| `src/medstock/llm.py` | Low-temperature (`0.15`), multi-turn async `httpx` client for local Ollama (`list_models()`, `ask()`), consuming verified fact blocks from `agent.py` with strict anti-hallucination and Staff price-redaction rules. |
+| `src/medstock/config.py` | Central paths (`ROOT`, `AUTH_DIR`, `DATA_DIR`, `CATALOG_DIR`, `REFERENCE_DIR`, `CACHE_DIR`), `.env` loader, Ollama settings, `SUPPLIERS` registry, live `supplier_schedule()` cutoffs, `supplier_id()`, `supplier_name()`, `login_file()`. |
+| `src/medstock/db.py` | Thread-safe persistent PostgreSQL (`psycopg 3`) client for Supabase with keepalives & statement timeout. Manages schema (`init_schema()`), atomic per-supplier swaps (`replace_supplier_listings()`), stale clearing (`clear_supplier_on_failure()`), cached search (`search_cached()`), search history CRUD, stock CRUD, and `pg_trgm` THIS terminology search. |
+| `src/medstock/collector.py` | Headless async Playwright runner with cross-platform subprocess loop bridge (`run_on_playwright_loop()` for Windows `fastapi dev` + macOS `uvloop`). Registers `_safety_blocker` on every context and exposes `search_all()`, `preflight_check()`, and `sync_supplier_batch()`. |
+| `src/medstock/search_utils.py` | Pure-Python deterministic search logic: `build_search_tiers()` (3-tier fallback), `is_relevant()` (drops default-catalog noise), `dedup_key()` (composite dedup), and `classify_match()` (`exact_match` vs `variant_match` with strict LASA formulation safety). |
+| `src/medstock/parsing.py` | Bilingual regex parser (`parse_listing()`) extracting `price` (`฿` suffix), `price_num`, `price_tiers`, `stock`, `unit`, `expiry`, `expiry_key`, `lot`, `generic`, `dosage_form`, `promo`, `image_url`, and `raw_text`. Also provides `parse_price_tiers()`, `extract_dosage_form()`, and `classify_expiry()`. |
+| `src/medstock/catalog.py` | Thread-local SQLite FTS5 autocomplete engine (`suggest_rich()`, `did_you_mean()`) and Excel stock sheet parser (`parse_stock_sheet_bytes()`, `load_stock_records()`). Blends `data/catalog/StockBal_MinMax.xlsx` with local SQLite FTS5 (`tmt_index.db`) or Supabase `this_medicine_terminology`. |
+| `src/medstock/agent.py` | Deterministic grounding engine (`build_grounded_context()`). Pre-computes exact lowest in-stock prices (including ties), short-expiry alerts, supplier cutoffs, live `pharmacy_stock` Out/Low/Flagged counts, and official THIS TMT references before invoking Ollama. |
+| `src/medstock/llm.py` | Low-temperature (`0.2`, `repeat_penalty: 1.18`), multi-turn async `httpx` client for local Ollama (`list_models()`, `ask()`), bypassing system HTTP proxies for loopback URLs and enforcing Staff price-redaction rules. |
 | `src/medstock/voice.py` | Local Thai/English voice-to-text module powered by `paxalabs/paxa-poopeyasr-50m` (`weights="int8"`, lazy-loaded) with sanitized pharmacy word boosting (`transcribe_wav_bytes()`). |
 
 ---
@@ -165,10 +165,10 @@ flowchart LR
 | File | Role |
 |---|---|
 | `src/medstock/suppliers/__init__.py` | Auto-discovers every adapter module exposing `START_URL` and `async def search(page, medicine_name)` into the `ADAPTERS` dict. |
-| `src/medstock/suppliers/_base.py` | Shared per-card `inner_text()` extractor (`extract_cards()`) with empty-state filtering (`EMPTY_RESULT_RE`) and WooCommerce title promotion. |
-| `src/medstock/suppliers/forte_2022_korat.py` | Direct GET search adapter for Forte 2022 Korat (`/product?search=...`). |
+| `src/medstock/suppliers/_base.py` | Shared per-card `inner_text()` extractor (`extract_items()`) and lazy-image scanner (`extract_card_image()`) with empty-state and placeholder-logo filtering. |
+| `src/medstock/suppliers/forte_2022_korat.py` | Direct GET search adapter for Forte 2022 Korat (`/product?search=...`) with passive JSON interception for multi-unit Foil/Box dynamic pricing. |
 | `src/medstock/suppliers/jaidee_pharma.py` | WooCommerce search adapter for Jaidee Pharma (`/shop/`). |
-| `src/medstock/suppliers/sp_drug.py` | AJAX table adapter for SP Drug (allowlists read-only `/api/product/list` and filters visible rows with `>= 6` cells to ignore hidden modals). |
+| `src/medstock/suppliers/sp_drug.py` | AJAX table adapter for SP Drug with patient `/api/product/list` wait, JSON fallback, icon-based stock detection, and `>= 6`-cell modal filtering. |
 
 ---
 
@@ -177,19 +177,31 @@ flowchart LR
 | File | Role |
 |---|---|
 | `src/medstock/web/app.py` | FastAPI application & route handlers: `/` (shell), `/login`, `/api/auth/*` (signed `HttpOnly` cookie RBAC), `/lang/{lang}`, `/api/search`, `/api/suggest`, `/api/stock/*`, `/api/suppliers/*`, `/api/voice/transcribe`, `/api/history*`, `/api/session/new`, `/api/models`, `/api/chat*`. |
-| `src/medstock/web/i18n.py` | Complete `EN` / `TH` UI copy dictionary, `localize_unit()`, `localize_form()`, and cookie language resolver. |
-| `src/medstock/web/templates/index.html` | 3-pane workspace shell (collapsible left Suppliers/History rail, wide `1260px` center Search/Stock/Assistant pane, collapsible right Summary inspector), role menu, autocomplete dropdown, voice mic button, quick prompts, and pharmacy ECG loader. |
+| `src/medstock/web/i18n.py` | Symmetric `EN` / `TH` UI copy dictionary, `localize_unit()`, `localize_form()`, and cookie language resolver. |
+| `src/medstock/web/templates/index.html` | Two-pane production workspace shell (collapsible left navigation/history rail, top-bar segmented `Compare | Stock | Assistant` switcher with `1`/`2`/`3` shortcuts & per-tab scroll memory, `⌘K` command palette, Suppliers & Preferences modals, voice capture, and pharmacy ECG loader). |
 | `src/medstock/web/templates/login.html` | Standalone Light/Dark sign-in page with architectural dot-grid background, Remember Me (30-day vs session cookie), password toggle, and loading animations. |
 | `src/medstock/web/templates/partials/stock.html` | Dedicated **Pharmacy Stock & Reorder** table: `All/Out/Low/Flagged` pills, Unit filter, sortable columns, zero-jump inline `−`/`+` qty & Flag SVG icon, Excel import, and 1-click / multi-select Compare. |
-| `src/medstock/web/templates/partials/results.html` | HTMX response wrapper that renders `results_body.html` plus out-of-band (`hx-swap-oob`) updates for `#supplier-rail`, `#supplier-count`, `#history-rail`, `#assistant-context`, and `#inspector-snapshot`. |
-| `src/medstock/web/templates/partials/results_body.html` | Interactive comparison table: per-medicine tabs, Dosage Form quick pills, Supplier & Unit checkbox popovers, multi-column sorting, short-expiry risk badges, multi-row expandable inline **Raw Card** drawers, "Did you mean" recovery chips, and raw verification inspector. |
-| `src/medstock/web/templates/partials/suppliers_rail.html` | Left-rail supplier list showing live status badges (`Active` / `Expired` / `Offline` / `Not linked`) and inline `Sign in` → `Save login` / `Cancel` controls. |
-| `src/medstock/web/templates/partials/history.html` | Persisted Recent Searches list with active-snapshot highlight and per-item delete (`×`). |
-| `src/medstock/web/templates/partials/chat.html` | Assistant message bubble with `marked` + `DOMPurify` Markdown table rendering, `Verified from:` grounding badges, and model/timing metadata. |
+| `src/medstock/web/templates/partials/results.html` | HTMX response wrapper rendering `results_body.html` plus out-of-band (`hx-swap-oob`) updates for `#supplier-rail`, `#supplier-count`, `#history-rail`, and `#assistant-context`. |
+| `src/medstock/web/templates/partials/results_body.html` | Decision-first comparison table: per-medicine tabs, unified 3-column KPI strip (with tied best-price suppliers), Dosage Form quick pills, Supplier & Unit popovers, multi-column sorting, Forte inline unit-tier selector, short-expiry cues, multi-row expandable Listing Details drawers, image lightbox, and optional raw inspector. |
+| `src/medstock/web/templates/partials/assistant_context.html` | Single-source sticky Context Bridge Bar inside Assistant with 1-click **`View table →`** return pill (shared by `index.html`, `results.html`, and `empty_results.html`). |
+| `src/medstock/web/templates/partials/suppliers_rail.html` | Supplier Connections modal list showing live status badges (`Active` / `Expired` / `Offline` / `Not linked`), delivery schedules/cutoffs, and inline `Sign in` → `Save login` / `Cancel` controls. |
+| `src/medstock/web/templates/partials/history.html` | Persisted Recent Searches list (`dd/mm HH:MM`) with active-snapshot highlight and per-item delete (`×`). |
+| `src/medstock/web/templates/partials/chat.html` | Assistant message bubble with `marked` + `DOMPurify` Markdown table rendering, `Sources:` grounding badges, and optional model/timing stats. |
 | `src/medstock/web/templates/partials/model_select.html` | Ollama model `<select>` dropdown fragment refreshed via `/api/models`. |
 | `src/medstock/web/templates/partials/empty_results.html` | Clean workspace reset fragment returned by `POST /api/session/new`. |
-| `src/medstock/web/static/style.css` | Light & Dark theme CSS tokens, Apple-style theme switch, Markdown prose/table styling, and restrained motion keyframes. |
-| `src/medstock/web/static/app.js` | Client helpers: Lenis smooth-scroll initialization, `renderMarkdown()` (`marked` + `DOMPurify`), HTMX hooks, and pure-JS 16 kHz mono WAV recorder (`MedStockVoice`). |
+| `src/medstock/web/static/style.css` | Light & Dark clinical teal theme tokens, top-bar switcher, sticky context bridge, comparison table & drawer styles, Markdown prose/table containment, and restrained motion keyframes. |
+| `src/medstock/web/static/app.js` | Client helpers: Lenis smooth scroll with per-tab position save/restore, `renderMarkdown()` (`marked` + `DOMPurify` with fence/indent unwrapping), HTMX hooks, and pure-JS 16 kHz mono WAV recorder (`MedStockVoice`). |
+
+---
+
+### 3.5 Packaging, Config & Tests
+
+| Path | Role |
+|---|---|
+| `pyproject.toml` | Standard package metadata, `pytest` `src/` path config, and FastAPI CLI entrypoint (`medstock.web.app:app`). |
+| `.env.example` | Safe environment variable template (`DATABASE_URL`, `OLLAMA_URL`, `OLLAMA_MODEL`, `APP_SECRET`). |
+| `tailwind.config.js` | Tailwind CSS config for compiling the offline prebuilt stylesheet (`src/medstock/web/static/tailwind.css`). |
+| `tests/test_core.py` | Fast, zero-network `pytest` regression suite covering parsing, LASA matching, supplier cutoffs, grounded agent ties/RBAC, i18n parity, `uvloop` compatibility, and FastAPI routes. |
 
 ---
 

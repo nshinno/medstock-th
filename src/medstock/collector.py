@@ -6,13 +6,65 @@ substrings, preventing unintended state mutations (e.g., cart or order submissio
 """
 import asyncio
 import random
+import sys
+import threading
+from collections.abc import Coroutine
 from dataclasses import dataclass, field
+from typing import Any, TypeVar
 
 from playwright.async_api import Browser, Route, async_playwright
 
 from medstock.config import AUTH_DIR
 from medstock.search_utils import build_search_tiers, is_relevant
 from medstock.suppliers import ADAPTERS
+
+_T = TypeVar("_T")
+_PW_LOOP_LOCK = threading.Lock()
+_PW_LOOP: asyncio.AbstractEventLoop | None = None
+
+
+def _loop_supports_subprocess(loop: asyncio.AbstractEventLoop) -> bool:
+    """Return False when the active loop cannot spawn subprocesses (e.g., Windows SelectorEventLoop)."""
+    # Non-BaseEventLoop implementations (e.g. uvloop.Loop on macOS/Linux) implement subprocess_exec natively.
+    fn = getattr(type(loop), "_make_subprocess_transport", None)
+    return fn is not asyncio.BaseEventLoop._make_subprocess_transport
+
+
+def _get_playwright_loop() -> asyncio.AbstractEventLoop:
+    """Start a single persistent daemon thread with a subprocess-capable loop for Playwright."""
+    global _PW_LOOP
+    with _PW_LOOP_LOCK:
+        if _PW_LOOP is not None and not _PW_LOOP.is_closed():
+            return _PW_LOOP
+        ready = threading.Event()
+        holder: dict[str, asyncio.AbstractEventLoop] = {}
+
+        def _worker() -> None:
+            loop = asyncio.ProactorEventLoop() if sys.platform == "win32" else asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            holder["loop"] = loop
+            ready.set()
+            loop.run_forever()
+
+        threading.Thread(target=_worker, name="medstock-playwright-loop", daemon=True).start()
+        ready.wait()
+        _PW_LOOP = holder["loop"]
+        return _PW_LOOP
+
+
+async def run_on_playwright_loop(coro: Coroutine[Any, Any, _T]) -> _T:
+    """Run a Playwright coroutine on a subprocess-capable loop (fixes Windows `fastapi dev` SelectorEventLoop)."""
+    try:
+        running = asyncio.get_running_loop()
+        run_here = running is _PW_LOOP or _loop_supports_subprocess(running)
+        fut = None if run_here else asyncio.run_coroutine_threadsafe(coro, _get_playwright_loop())
+    except BaseException:
+        coro.close()
+        raise
+    if run_here:
+        return await coro
+    assert fut is not None
+    return await asyncio.wrap_future(fut, loop=running)
 
 # Path segments associated with state-mutating e-commerce actions; blocked unconditionally.
 BLOCKED_WORDS = ("/cart", "/order", "/checkout", "/buy")
@@ -99,8 +151,8 @@ async def _run_one(
     try:
         await context.route("**/*", _safety_blocker)  # applies to every tab/popup
         page = await context.new_page()
-        page.set_default_timeout(15_000)
-        await page.goto(adapter.START_URL, wait_until="domcontentloaded")
+        page.set_default_timeout(20_000)
+        await page.goto(adapter.START_URL, wait_until="domcontentloaded", timeout=25_000)
         if await _looks_like_login(page):
             return SupplierResult(supplier_id, AUTH_EXPIRED, message=LOGIN_EXPIRED_MESSAGE)
 
@@ -143,8 +195,8 @@ async def _check_one(browser: Browser, supplier_id: str) -> SupplierResult:
     try:
         await context.route("**/*", _safety_blocker)
         page = await context.new_page()
-        page.set_default_timeout(15_000)
-        await page.goto(adapter.START_URL, wait_until="domcontentloaded")
+        page.set_default_timeout(20_000)
+        await page.goto(adapter.START_URL, wait_until="domcontentloaded", timeout=25_000)
         await page.wait_for_timeout(800)
         if await _looks_like_login(page):
             return SupplierResult(supplier_id, AUTH_EXPIRED, message=LOGIN_EXPIRED_MESSAGE)
@@ -157,15 +209,19 @@ async def _check_one(browser: Browser, supplier_id: str) -> SupplierResult:
         await context.close()
 
 
-async def preflight_check(supplier_ids: list[str] | None = None) -> list[SupplierResult]:
-    """Concurrently verify authentication status across all target suppliers."""
-    ids = supplier_ids or list(ADAPTERS)
+async def _preflight_check_impl(ids: list[str]) -> list[SupplierResult]:
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         try:
             return list(await asyncio.gather(*[_check_one(browser, s) for s in ids]))
         finally:
             await browser.close()
+
+
+async def preflight_check(supplier_ids: list[str] | None = None) -> list[SupplierResult]:
+    """Concurrently verify authentication status across all target suppliers."""
+    ids = supplier_ids or list(ADAPTERS)
+    return await run_on_playwright_loop(_preflight_check_impl(ids))
 
 
 async def sync_supplier_batch(
@@ -190,8 +246,8 @@ async def sync_supplier_batch(
     try:
         await context.route("**/*", _safety_blocker)
         page = await context.new_page()
-        page.set_default_timeout(15_000)
-        await page.goto(adapter.START_URL, wait_until="domcontentloaded")
+        page.set_default_timeout(20_000)
+        await page.goto(adapter.START_URL, wait_until="domcontentloaded", timeout=25_000)
         if await _looks_like_login(page):
             return AUTH_EXPIRED, [], LOGIN_EXPIRED_MESSAGE
 
@@ -225,13 +281,11 @@ async def sync_supplier_batch(
         await context.close()
 
 
-async def search_all(
+async def _search_all_impl(
     medicine_name: str,
-    supplier_ids: list[str] | None = None,
+    ids: list[str],
     extended_search: bool = False,
 ) -> list[SupplierResult]:
-    """Dispatch read-only searches concurrently across target suppliers under a shared browser."""
-    ids = supplier_ids or list(ADAPTERS)
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         try:
@@ -239,6 +293,16 @@ async def search_all(
             return list(await asyncio.gather(*tasks))
         finally:
             await browser.close()
+
+
+async def search_all(
+    medicine_name: str,
+    supplier_ids: list[str] | None = None,
+    extended_search: bool = False,
+) -> list[SupplierResult]:
+    """Dispatch read-only searches concurrently across target suppliers under a shared browser."""
+    ids = supplier_ids or list(ADAPTERS)
+    return await run_on_playwright_loop(_search_all_impl(medicine_name, ids, extended_search=extended_search))
 
 
 if __name__ == "__main__":

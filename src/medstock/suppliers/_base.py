@@ -50,15 +50,82 @@ EMPTY_RESULT_RE = re.compile(
 )
 
 
-async def extract_card_image(item: Locator, base_url: str) -> str:
-    """Return the first real product image URL inside a card/row, resolved against ``base_url``."""
-    img = item.locator("img").first
-    if await img.count() == 0:
+# Generic logo/placeholder/icon image URLs filtered out so the UI renders its clean "No image" slot.
+PLACEHOLDER_IMG_RE = re.compile(
+    r"(?:logo|/icons?/|placeholder|no[-_]?img|no[-_]?image|default[-_]?product|checkmark|spinner|loading|\.svg(?:\?|$))",
+    re.I,
+)
+
+# Non-product link paths rejected when extracting a card's direct product URL.
+NON_PRODUCT_HREF_RE = re.compile(
+    r"(?:add[-_]?to[-_]?cart|/cart|/checkout|/order|/buy|/login|/signin|/wishlist|javascript:|mailto:|tel:)",
+    re.I,
+)
+
+
+def _pick_href_candidate(raw_href: str, base_url: str) -> str:
+    """Resolve a product href candidate, rejecting anchors, JS links, and cart/auth paths."""
+    val = (raw_href or "").strip()
+    if not val or val.startswith("#") or NON_PRODUCT_HREF_RE.search(val):
         return ""
-    for attr in ("data-src", "data-lazy-src", "src"):
-        val = (await img.get_attribute(attr) or "").strip()
-        if val and not val.startswith("data:"):
-            return urljoin(base_url, val)
+    resolved = urljoin(base_url, val)
+    if not resolved.startswith(("http://", "https://")) or NON_PRODUCT_HREF_RE.search(resolved):
+        return ""
+    return resolved
+
+
+async def extract_card_url(item: Locator, base_url: str) -> str:
+    """Return the primary product detail URL inside a card/row, or '' if none exists."""
+    try:
+        links = item.locator("a[href]")
+        count = min(await links.count(), 6)
+        for idx in range(count):
+            href = await links.nth(idx).get_attribute("href") or ""
+            resolved = _pick_href_candidate(href, base_url)
+            if resolved:
+                return resolved
+    except Exception:
+        return ""
+    return ""
+
+
+def _pick_src_candidate(raw_val: str, base_url: str) -> str:
+    """Resolve a single src/srcset attribute candidate, rejecting data URIs and placeholders."""
+    val = (raw_val or "").strip()
+    if not val or val.startswith("data:"):
+        return ""
+    # Handle srcset values like "https://.../a.webp 500w, https://.../b.webp 300w".
+    if "," in val or " " in val:
+        first_token = val.split(",")[0].strip().split()[0].strip()
+        val = first_token
+    if not val or val.startswith("data:"):
+        return ""
+    resolved = urljoin(base_url, val)
+    if not resolved.startswith(("http://", "https://")) or PLACEHOLDER_IMG_RE.search(resolved):
+        return ""
+    return resolved
+
+
+async def extract_card_image(item: Locator, base_url: str) -> str:
+    """Return the first real product image URL inside a card/row, or '' if missing/placeholder."""
+    try:
+        imgs = item.locator("img")
+        count = min(await imgs.count(), 6)
+        for idx in range(count):
+            img = imgs.nth(idx)
+            for attr in ("data-src", "data-lazy-src", "data-original", "data-srcset", "srcset", "src"):
+                resolved = _pick_src_candidate(await img.get_attribute(attr) or "", base_url)
+                if resolved:
+                    return resolved
+            try:
+                cur_src = await img.evaluate("el => el.currentSrc || ''")
+                resolved = _pick_src_candidate(cur_src, base_url)
+                if resolved:
+                    return resolved
+            except Exception:
+                pass
+    except Exception:
+        return ""
     return ""
 
 
@@ -114,6 +181,9 @@ async def extract_items(
             img_url = await extract_card_image(item, page.url)
             if img_url:
                 text = f"{text}\nIMG: {img_url}"
+            card_url = await extract_card_url(item, page.url)
+            if card_url:
+                text = f"{text}\nURL: {card_url}"
             results.append(text)
         if results:
             return results

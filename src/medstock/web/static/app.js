@@ -50,6 +50,24 @@ window.MedStockScroll = (() => {
     }
   }
 
+  function getScrollTop() {
+    const stream = document.getElementById("center-stream");
+    if (lenis && typeof lenis.scroll === "number") return lenis.scroll;
+    return stream ? stream.scrollTop : 0;
+  }
+
+  function scrollToY(y, immediate = true) {
+    const stream = document.getElementById("center-stream");
+    if (!stream) return;
+    resize();
+    const clamped = Math.max(0, Number(y) || 0);
+    if (lenis) {
+      lenis.scrollTo(clamped, { immediate: immediate || prefersReducedMotion(), duration: 0.3 });
+    } else {
+      stream.scrollTo({ top: clamped, behavior: immediate || prefersReducedMotion() ? "auto" : "smooth" });
+    }
+  }
+
   function toBottom(immediate = false) {
     const stream = document.getElementById("center-stream");
     if (!stream) return;
@@ -63,16 +81,10 @@ window.MedStockScroll = (() => {
   }
 
   function toTop(immediate = false) {
-    const stream = document.getElementById("center-stream");
-    if (!stream) return;
-    if (lenis) {
-      lenis.scrollTo(0, { immediate: immediate || prefersReducedMotion(), duration: 0.35 });
-    } else {
-      stream.scrollTo({ top: 0, behavior: immediate || prefersReducedMotion() ? "auto" : "smooth" });
-    }
+    scrollToY(0, immediate);
   }
 
-  return { init, destroy, resize, toBottom, toTop };
+  return { init, destroy, resize, getScrollTop, scrollToY, toBottom, toTop };
 })();
 
 window.MedStockTheme = {
@@ -118,8 +130,19 @@ window.renderMarkdown = function renderMarkdown(el) {
   if (!el || el.dataset.mdRendered) return;
   if (typeof marked === "undefined" || typeof DOMPurify === "undefined") return;
   marked.setOptions({ gfm: true, breaks: true });
-  const raw = el.textContent || "";
+  let raw = (el.textContent || "").trim();
   el.dataset.mdRaw = raw;
+  // Unwrap if a compact local model wrapped its entire Markdown reply inside a fenced block.
+  const outerFence = raw.match(/^```(?:markdown|md|text)?\s*\n([\s\S]*?)\n```$/i);
+  if (outerFence) raw = outerFence[1];
+  // Dedent uniform 4+ space leading margin so CommonMark does not turn the whole reply into <pre>.
+  const nonEmpty = raw.split("\n").filter((l) => l.trim().length > 0);
+  if (nonEmpty.length > 0) {
+    const minIndent = Math.min(...nonEmpty.map((l) => (l.match(/^ */) || [""])[0].length));
+    if (minIndent >= 4) {
+      raw = raw.split("\n").map((l) => l.slice(minIndent)).join("\n");
+    }
+  }
   el.innerHTML = DOMPurify.sanitize(marked.parse(raw));
   el.classList.remove("whitespace-pre-wrap");
   el.querySelectorAll("table").forEach((tbl) => {
@@ -128,6 +151,9 @@ window.renderMarkdown = function renderMarkdown(el) {
     wrap.setAttribute("data-lenis-prevent", "");
     tbl.parentNode.insertBefore(wrap, tbl);
     wrap.appendChild(tbl);
+  });
+  el.querySelectorAll("pre").forEach((pre) => {
+    pre.setAttribute("data-lenis-prevent", "");
   });
   el.dataset.mdRendered = "1";
 };
@@ -159,6 +185,245 @@ document.body.addEventListener("htmx:afterSettle", (e) => {
     window.MedStockScroll.resize();
   }
 });
+
+/**
+ * Pharmacy Command Hub (Ctrl+K / Cmd+K) item builder & live THIS TMT lookup helper.
+ */
+window.MedStockCmd = (() => {
+  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+
+  function shortcutLabel() {
+    return isMac ? "⌘K" : "Ctrl K";
+  }
+
+  function buildItems(ctx, t) {
+    const rawQ = (ctx.cmdQuery || "").trim();
+    const q = rawQ.toLowerCase();
+    const scope = ctx.cmdScope || "all";
+    const items = [];
+
+    const pushIfScope = (targetScope, item) => {
+      if (scope === "all" || scope === targetScope) items.push(item);
+    };
+
+    const matches = (item) => {
+      if (!q) return true;
+      const hay = `${item.label || ""} ${item.subtitle || ""} ${item.meta || ""} ${item.keywords || ""}`.toLowerCase();
+      return q.split(/\s+/).every((tok) => hay.includes(tok));
+    };
+
+    // 1. Direct Instant Commands whenever the user types anything (never a dead end!)
+    if (rawQ.length >= 2) {
+      pushIfScope("all", {
+        id: "direct-search",
+        group: t.groupDirect,
+        icon: "search",
+        label: `${t.searchFor} "${rawQ}"`,
+        subtitle: t.tabSearch,
+        meta: "↵",
+        metaTone: "accent",
+        run: () => ctx.searchCorrected(rawQ),
+      });
+      if (ctx.items && ctx.items.some((x) => (x.name || "").trim())) {
+        pushIfScope("all", {
+          id: "direct-add-batch",
+          group: t.groupDirect,
+          icon: "plus",
+          label: `${t.addBatch} "${rawQ}"`,
+          subtitle: t.tabSearch,
+          meta: "+1",
+          metaTone: "muted",
+          run: () => ctx.addMedicineAndSearch(rawQ),
+        });
+      }
+      pushIfScope("all", {
+        id: "direct-ask-ai",
+        group: t.groupDirect,
+        icon: "ai",
+        label: `${t.askAiFor} "${rawQ}"`,
+        subtitle: t.tabAssistant,
+        meta: "AI",
+        metaTone: "accent",
+        run: () => ctx.askAiFromCmd(rawQ),
+      });
+    }
+
+    // 2. Live THIS (TMT + TTMT) & My List suggestions from /api/suggest
+    if (rawQ.length >= 2 && Array.isArray(ctx.cmdRemote) && ctx.cmdRemote.length) {
+      ctx.cmdRemote.slice(0, 7).forEach((sug, idx) => {
+        const srcTag = sug.source === "catalog" ? t.tagCatalog : (sug.source === "herbal" ? t.tagHerbal : t.tagTmt);
+        pushIfScope("all", {
+          id: `remote-${idx}-${sug.name}`,
+          group: t.groupCatalog,
+          icon: "pill",
+          label: sug.name,
+          subtitle: sug.subtitle || "",
+          meta: srcTag,
+          metaTone: sug.source === "catalog" ? "accent" : "muted",
+          run: () => ctx.searchCorrected(sug.name),
+        });
+      });
+    }
+
+    // 3. High-Value Pharmacy Workflows
+    const lowStockNames = (window.__CMD_STOCK__ || [])
+      .filter((s) => s.status === "out" || s.status === "low" || s.flagged)
+      .map((s) => s.name);
+
+    const workflows = [];
+    if (lowStockNames.length > 0) {
+      workflows.push({
+        id: "wf-low-stock",
+        group: t.groupActions,
+        icon: "bolt",
+        label: `${t.compareLowStock} (${Math.min(5, lowStockNames.length)})`,
+        subtitle: lowStockNames.slice(0, 3).join(", "),
+        meta: `${lowStockNames.length} alert`,
+        metaTone: "warn",
+        keywords: "low out stock reorder batch compare urgent",
+        run: () => ctx.searchFromStock(lowStockNames.slice(0, 5)),
+      });
+    }
+    if (ctx.hasSnapshot) {
+      workflows.push({
+        id: "wf-live-refresh",
+        group: t.groupActions,
+        icon: "refresh",
+        label: t.actionLiveRefresh,
+        subtitle: t.tabSearch,
+        meta: "Live",
+        metaTone: "accent",
+        keywords: "live refresh reload scrape update prices",
+        run: () => {
+          ctx.setTab("search");
+          ctx.$nextTick(() => ctx.runLiveRefresh());
+        },
+      });
+      workflows.push({
+        id: "wf-ai-compare",
+        group: t.groupActions,
+        icon: "ai",
+        label: t.actionAiCompare,
+        subtitle: t.tabAssistant,
+        meta: "AI",
+        metaTone: "accent",
+        keywords: "ai compare analyze table cheapest best value",
+        run: () => ctx.askAiFromCmd(t.qpCompare),
+      });
+    }
+    workflows.push({
+      id: "wf-ai-reorder",
+      group: t.groupActions,
+      icon: "ai",
+      label: t.actionAiReorder,
+      subtitle: t.tabAssistant,
+      meta: "AI",
+      metaTone: "accent",
+      keywords: "ai reorder today out low flagged stock",
+      run: () => ctx.askAiFromCmd(t.qpReorder),
+    });
+    workflows.push({
+      id: "wf-check-sup",
+      group: t.groupActions,
+      icon: "suppliers",
+      label: t.actionCheckSuppliers,
+      subtitle: t.suppliersTitle,
+      meta: t.supplierRatio,
+      metaTone: "muted",
+      keywords: "check suppliers preflight login session status",
+      run: () => ctx.checkSuppliersFromCmd(),
+    });
+    workflows.push({
+      id: "wf-new-search",
+      group: t.groupActions,
+      icon: "plus",
+      label: t.actionNewSearch,
+      subtitle: t.tabSearch,
+      meta: "/",
+      metaTone: "muted",
+      keywords: "new search clear reset",
+      run: () => ctx.resetSearch(),
+    });
+
+    workflows.filter(matches).forEach((w) => pushIfScope("actions", w));
+
+    // 4. Pharmacy Stock (Full list, prioritized: Flagged / Out / Low first)
+    const stockList = (window.__CMD_STOCK__ || []).map((s, i) => {
+      const needTxt = s.need > 0 ? `+${s.need}` : "";
+      const meta = needTxt ? `${s.qty} ${s.unit} · Need ${needTxt}` : `${s.qty} ${s.unit}`;
+      return {
+        id: `stk-${i}`,
+        group: t.groupStock,
+        icon: "stock",
+        status: s.status,
+        label: s.name,
+        subtitle: [s.sku, s.flagged ? "Flagged" : ""].filter(Boolean).join(" · "),
+        meta,
+        metaTone: s.status === "out" ? "danger" : (s.status === "low" ? "warn" : "muted"),
+        keywords: `${s.sku || ""} ${s.status} stock inventory ${s.flagged ? "flagged" : ""}`,
+        run: () => ctx.searchFromStock([s.name]),
+      };
+    });
+    const matchedStock = stockList.filter(matches);
+    const stockCap = scope === "stock" ? 30 : (q ? 5 : 4);
+    matchedStock.slice(0, stockCap).forEach((s) => pushIfScope("stock", s));
+
+    // 5. Suppliers & Live Cutoffs (1-click open portal in new tab)
+    const supList = (window.__CMD_SUPPLIERS__ || []).map((s) => ({
+      id: `sup-${s.id}`,
+      group: t.groupSuppliers,
+      icon: "external",
+      label: s.name,
+      subtitle: s.order_before ? `${s.order_before} → ${s.arrived}` : (s.arrived || ""),
+      meta: s.cutoff_label || s.state,
+      metaTone: s.cutoff_state === "open_today" ? "success" : (s.cutoff_state === "passed_today" ? "warn" : "muted"),
+      keywords: `supplier shop portal cutoff delivery open ${s.name} ${s.order_before || ""} ${s.arrived || ""}`,
+      run: () => {
+        if (s.url) window.open(s.url, "_blank", "noopener,noreferrer");
+        else ctx.suppliersOpen = true;
+      },
+    }));
+    const matchedSups = supList.filter(matches);
+    const supCap = scope === "suppliers" ? 12 : (q ? 4 : 3);
+    matchedSups.slice(0, supCap).forEach((s) => pushIfScope("suppliers", s));
+
+    // 6. Recent Searches (Instant snapshot restore via /api/history/{i})
+    const histList = (window.__CMD_HISTORY__ || []).map((h, i) => ({
+      id: `hist-${i}`,
+      group: t.groupRecent,
+      icon: "history",
+      label: h.query,
+      subtitle: `${h.count} ${t.itemsSuffix}`,
+      meta: h.timestamp || "",
+      metaTone: "muted",
+      keywords: "recent history previous search",
+      run: () => ctx.loadHistoryIndex(i, h.query),
+    }));
+    const matchedHist = histList.filter(matches);
+    const histCap = scope === "recent" ? 12 : (q ? 4 : 3);
+    matchedHist.slice(0, histCap).forEach((h) => pushIfScope("recent", h));
+
+    // 7. Navigation & Preferences (quiet utility commands at bottom)
+    const navItems = [
+      { id: "nav-search", group: t.groupNav, icon: "search", label: t.actionTabSearch, meta: "1", metaTone: "muted", keywords: "compare prices view tab", run: () => ctx.setTab("search") },
+      { id: "nav-stock", group: t.groupNav, icon: "box", label: t.actionTabStock, meta: "2", metaTone: "muted", keywords: "stock inventory reorder view tab", run: () => ctx.setTab("stock") },
+      { id: "nav-chat", group: t.groupNav, icon: "ai", label: t.actionTabChat, meta: "3", metaTone: "muted", keywords: "assistant ai chat view tab", run: () => ctx.setTab("chat") },
+      { id: "nav-suppliers", group: t.groupNav, icon: "suppliers", label: t.suppliersTitle, meta: t.supplierRatio, metaTone: "muted", keywords: "suppliers connections login modal", run: () => { ctx.suppliersOpen = true; } },
+      { id: "nav-settings", group: t.groupNav, icon: "settings", label: t.settingsTitle, meta: "", metaTone: "muted", keywords: "settings preferences model theme language", run: () => { ctx.settingsOpen = true; } },
+      { id: "nav-theme", group: t.groupNav, icon: "theme", label: t.actionToggleTheme, meta: ctx.dark ? t.dark : t.light, metaTone: "muted", keywords: "dark light mode theme appearance", run: () => ctx.toggleTheme() },
+      { id: "nav-lang", group: t.groupNav, icon: "lang", label: t.actionToggleLang, meta: t.langUpper, metaTone: "muted", keywords: "english thai language switch th en", run: () => ctx.toggleLanguage() },
+    ];
+    if (scope === "actions" || q) {
+      navItems.filter(matches).forEach((n) => pushIfScope("actions", n));
+    } else if (scope === "all") {
+      navItems.slice(4).forEach((n) => items.push(n));
+    }
+
+    return items.slice(0, scope === "all" ? 18 : 30);
+  }
+
+  return { isMac, shortcutLabel, buildItems };
+})();
 
 /**
  * Lightweight 16 kHz mono WAV recorder (Web Audio API — zero ffmpeg needed on backend).

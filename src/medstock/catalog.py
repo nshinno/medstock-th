@@ -7,6 +7,7 @@ to an empty catalog when no local spreadsheet is present.
 import difflib
 import re
 import sqlite3
+import threading
 import zipfile
 import xml.etree.ElementTree as ET
 from functools import lru_cache
@@ -15,7 +16,7 @@ from pathlib import Path
 from medstock.config import CACHE_DIR, CATALOG_DIR, DATA_DIR, ROOT
 
 TMT_INDEX_DB = CACHE_DIR / "tmt_index.db"
-_TMT_CONN: sqlite3.Connection | None = None
+_TMT_LOCAL = threading.local()
 
 NS = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 CELL_COL_RE = re.compile(r"^([A-Z]+)")
@@ -132,60 +133,20 @@ def load_stock_records() -> list[dict]:
 
 @lru_cache(maxsize=1)
 def load_catalog() -> list[str]:
-    """Parse unique product names from the 'สินค้า' column of the local stock sheet."""
-    path = _find_stock_sheet()
-    if path is None:
-        return []
-    try:
-        with zipfile.ZipFile(path) as zf:
-            shared: list[str] = []
-            if "xl/sharedStrings.xml" in zf.namelist():
-                ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
-                shared = [
-                    "".join(t.text or "" for t in si.findall(".//s:t", NS))
-                    for si in ss_root.findall("s:si", NS)
-                ]
-            sheet_root = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
-    except Exception:
-        return []
-
-    target_col: str | None = None
-    items: list[str] = []
-    seen: set[str] = set()
-
-    for row in sheet_root.findall(".//s:sheetData/s:row", NS):
-        cells: dict[str, str] = {}
-        for cell in row.findall("s:c", NS):
-            m = CELL_COL_RE.match(cell.attrib.get("r", ""))
-            if not m:
-                continue
-            text = _cell_text(cell, shared)
-            if text:
-                cells[m.group(1)] = text
-        if not cells:
-            continue
-        if target_col is None:
-            for col, val in cells.items():
-                if val in ("สินค้า", "ชื่อสินค้า", "Medicine", "Product"):
-                    target_col = col
-                    break
-            continue
-        name = cells.get(target_col, "").strip()
-        if name and name not in seen:
-            seen.add(name)
-            items.append(name)
-    return items
+    """Return unique product names from the local stock sheet (cached per process)."""
+    return [r["name"] for r in load_stock_records()]
 
 
 def _tmt_conn() -> sqlite3.Connection | None:
-    """Open a persistent read-only SQLite connection to the TMT/TTMT index when available."""
-    global _TMT_CONN
+    """Open a thread-local read-only SQLite connection to the TMT/TTMT index when available."""
     if not TMT_INDEX_DB.exists():
         return None
-    if _TMT_CONN is None:
-        _TMT_CONN = sqlite3.connect(f"file:{TMT_INDEX_DB}?mode=ro", uri=True, check_same_thread=False)
-        _TMT_CONN.row_factory = sqlite3.Row
-    return _TMT_CONN
+    conn: sqlite3.Connection | None = getattr(_TMT_LOCAL, "conn", None)
+    if conn is None:
+        conn = sqlite3.connect(f"file:{TMT_INDEX_DB}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        _TMT_LOCAL.conn = conn
+    return conn
 
 
 def _word_start_match(q: str, text: str) -> bool:

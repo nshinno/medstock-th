@@ -26,5 +26,6 @@
   {% include "partials/history.html" %}
 </div>
 
-<!-- Out-of-band update: hide Assistant Active Snapshot Pill -->
-<div id="assistant-context" hx-swap-oob="true" class="hidden items-center justify-between gap-3 rounded-[9px] border border-line bg-surface card-surface px-3.5 py-2 text-[12px]"></div>
+<!-- Out-of-band update: reset Assistant Sticky Context Bridge Bar -->
+{% set oob = true %}
+{% include "partials/assistant_context.html" %}

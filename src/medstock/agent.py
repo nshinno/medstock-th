@@ -55,7 +55,6 @@ def _summarize_snapshot(snapshot: dict[str, Any], can_see_price: bool) -> tuple[
             entry = {
                 "supplier": r.get("supplier"),
                 "product": r.get("raw_item"),
-                "brand": r.get("brand", "-"),
                 "stock": r.get("stock"),
                 "unit": r.get("unit", "-"),
                 "expiry": r.get("expiry", "-"),
@@ -69,13 +68,18 @@ def _summarize_snapshot(snapshot: dict[str, Any], can_see_price: bool) -> tuple[
             top_options.append(entry)
 
         best_price = priced[0]["price"] if (can_see_price and priced) else None
-        best_supplier = priced[0]["supplier"] if (can_see_price and priced) else None
+        best_suppliers = (
+            list(dict.fromkeys(r["supplier"] for r in priced if r["price_num"] == priced[0]["price_num"] and r.get("supplier")))
+            if (can_see_price and priced)
+            else []
+        )
         groups_summary.append({
             "medicine": g["medicine"],
             "total_listings": len(g_rows),
             "in_stock_count": len(in_stock),
             "lowest_in_stock_price": best_price,
-            "lowest_in_stock_supplier": best_supplier,
+            "lowest_in_stock_suppliers": best_suppliers,
+            "lowest_in_stock_supplier": " · ".join(best_suppliers) if best_suppliers else None,
             "top_options": top_options,
         })
 
@@ -218,15 +222,27 @@ def build_grounded_context(
 
     # 3. Official THIS (TMT/TTMT) terminology lookup (on generic/drug questions or active table)
     if TMT_INTENT_RE.search(message) or snap_data:
-        tmt_data, tmt_badge = _lookup_tmt_mentions(message, snapshot)
+        try:
+            tmt_data, tmt_badge = _lookup_tmt_mentions(message, snapshot)
+        except Exception:
+            tmt_data, tmt_badge = [], None
         if tmt_data:
             blocks.append("[DATA:OFFICIAL_THIS_TMT]\n" + json.dumps(tmt_data, ensure_ascii=False))
             if tmt_badge:
                 badges.append(tmt_badge)
 
-    # 4. Supplier connection health
+    # 4. Supplier connection health & delivery timetable
     if suppliers:
-        sup_summary = [{"supplier": s["name"], "status": s["state"]} for s in suppliers]
+        sup_summary = [
+            {
+                "supplier": s["name"],
+                "status": s["state"],
+                "order_before": s.get("order_before", ""),
+                "arrived": s.get("arrived", ""),
+                "today_cutoff": s.get("cutoff_label", ""),
+            }
+            for s in suppliers
+        ]
         blocks.append("[DATA:SUPPLIER_STATUS]\n" + json.dumps(sup_summary, ensure_ascii=False))
 
     if not can_see_price:

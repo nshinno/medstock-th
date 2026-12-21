@@ -1,0 +1,28 @@
+{# Single source of truth for the sticky Context Bridge Bar inside the Pharmacy AI view. #}
+<div id="assistant-context"{% if oob %} hx-swap-oob="true"{% endif %} class="context-bridge">
+  {% if snapshot.query %}
+    <div class="flex items-center gap-2 min-w-0">
+      <span class="h-2 w-2 rounded-full bg-accent shrink-0" aria-hidden="true"></span>
+      <span class="text-muted shrink-0 context-bridge-meta">{{ t.reading_snapshot }}</span>
+      <span class="font-medium text-ink truncate">{{ snapshot.query }}</span>
+      <span class="font-mono text-[11px] text-muted shrink-0 tabular context-bridge-meta">· {{ snapshot.rows|length }} {{ t.items_suffix }}{% if snapshot.timestamp %} · {{ snapshot.timestamp }}{% endif %}</span>
+    </div>
+    <button type="button" @click="setTab('search')" class="context-return-btn">
+      <span>{{ t.view_table_btn }}</span>
+      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3.5 8h9M9 4.5L12.5 8 9 11.5"/>
+      </svg>
+    </button>
+  {% else %}
+    <div class="flex items-center gap-2 min-w-0">
+      <span class="h-1.5 w-1.5 rounded-full bg-faint shrink-0" aria-hidden="true"></span>
+      <span class="text-muted truncate">{{ t.no_active_data }}</span>
+    </div>
+    <button type="button" @click="setTab('search')" class="context-return-btn">
+      <span>{{ t.compare_now_btn }}</span>
+      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3.5 8h9M9 4.5L12.5 8 9 11.5"/>
+      </svg>
+    </button>
+  {% endif %}
+</div>
